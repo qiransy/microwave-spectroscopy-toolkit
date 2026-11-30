@@ -8,7 +8,7 @@
 
 Windows desktop interface｜SPFIT + SPCAT｜Python standard library · Tkinter (zero third-party dependencies)
 
-[简体中文](README.md) · English
+[简体中文](README.md) · English · [Download Latest Windows EXE (Releases)](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
 
 </div>
 
@@ -34,7 +34,7 @@ The screenshots show an actual assignment of the two-state tunneling system Homo
 | **Working-copy editing & preflight checks** | Select `LIN`, `PAR`, `INT`, and `VAR` independently. Edit working copies to adjust PAR constraints, add parameters, or update INT frequency/J limits and temperature without altering original files; preflight checks inspect line diffs, duplicates, quantum-number counts, and `NLINE` capacity. |
 | **Project isolation & full history tracking** | Archive numbered input snapshots, raw `FIT`, `VAR`, `CAT`, and logs per project directory; reuse fitted `PAR` and `VAR` from any round or restart from a previous round's inputs. |
 | **Diagnostics & side-by-side comparison** | View line counts, microwave RMS (with kHz conversion), normalized RMS, and CAT totals in a summary strip; highlight large residuals and warnings; select two rounds with `Ctrl` to diff RMS and input files, then copy or export the summary. |
-| **High-DPI layout & GitHub update info** | Built purely on the Python standard library with Windows high-DPI and 125% scaling support; includes an About & Updates dialog linking to repository docs, Issues, and on-demand GitHub version checks without affecting offline work. |
+| **Bilingual UI, high-DPI & update checks** | Auto-selects Chinese or English from the OS locale, supports instant switching from the header **Language** menu with persisted preference, and remains compatible with existing Chinese settings and `运行记录/` archives; supports Windows high-DPI scaling; silently checks the latest stable GitHub Release on startup with a clickable header badge, while keeping the manual check in **About & Updates** (offline-safe). |
 
 ## Getting started
 
@@ -50,6 +50,12 @@ Line assignment works alongside **LLWP**. See the [official LLWP guide](https://
   <sub>Input configuration. Organized cards for input files, run options, and live preflight diagnostics, with the primary run button anchored at the top right.</sub>
 </div>
 
+### Option A: Download the standalone Windows executable (recommended)
+
+1. Download `PickettRunner.exe` from [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest) (latest: `v1.2.0`; bundles `spfit.exe`, `spcat.exe`, and bilingual `locales/`, no Python installation required—double-click to run, or replace the executable to upgrade).
+
+### Option B: Run from source
+
 1. Install Python 3.10 or later with Tkinter on Windows (no `pip install` needed).
 2. Download or clone this repository and place separately obtained `spfit.exe` and `spcat.exe` in `pickett-runner/` (parent and grandparent directories are also searched when running from source).
 3. Launch the script from that directory:
@@ -58,8 +64,10 @@ Line assignment works alongside **LLWP**. See the [official LLWP guide](https://
 python pickett_runner.py
 ```
 
-4. Choose a project directory and the required `LIN`, `PAR`, and `INT` files, check the preflight summary, and click the run button in the top-right corner.
-5. Inspect RMS, line-by-line residuals, and fitted parameters in Run History & Results, then reload the updated `current.cat` in LLWP.
+### Basic workflow
+
+1. Choose a project directory and the required `LIN`, `PAR`, and `INT` files, check the preflight summary, and click the run button in the top-right corner (switch languages anytime via **Language** in the header).
+2. Inspect RMS, line-by-line residuals, and fitted parameters in Run History & Results, then reload the updated `current.cat` in LLWP.
 
 See the [Pickett Runner user guide](pickett-runner/README.en.md) for detailed usage and archive layout, or browse the [source code](pickett-runner/pickett_runner.py).
 
