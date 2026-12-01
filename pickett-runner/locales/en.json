@@ -27,6 +27,7 @@
   "status.exported": "Summary exported: {filename}",
   "status.running_mode": "Running: {mode} …",
   "status.run_failed": "Run failed",
+  "status.loading_project": "Loading project history…",
   "file.lin": "Observed LIN",
   "file.par": "Model PAR",
   "file.int": "Prediction INT",

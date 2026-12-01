@@ -20,7 +20,9 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
@@ -183,6 +185,8 @@ def dump(path, obj):
 
 
 def display_width(text):
+    if text.isascii():
+        return len(text)
     return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
 
 
@@ -743,28 +747,65 @@ def execute(project, mode, note, paths, inputs, publish, nq=0, bindir=None, lang
     return folder, meta
 
 
+@lru_cache(maxsize=512)
+def _read_run_meta(path, _file_stamp):
+    meta = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(meta, dict) or not {"mode", "status", "time", "sources"} <= meta.keys():
+        return None
+    rows = meta.get("residuals")
+    flat_rows = isinstance(rows, list) and all(
+        isinstance(row, list) and all(isinstance(field, str) for field in row)
+        for row in rows
+    )
+    return meta, flat_rows
+
+
+def _copy_run_meta(meta, flat_rows):
+    if not flat_rows:
+        return deepcopy(meta)
+    # SPFIT residual rows contain only strings. Copy their lists in bulk.
+    return {
+        key: [row.copy() for row in value] if key == "residuals" else deepcopy(value)
+        for key, value in meta.items()
+    }
+
+
 def runs(project):
     p = Path(project)
     seen = set()
     result = []
     for layout in (LAYOUTS["zh"], LAYOUTS["en"]):
         root = p / layout["root"]
-        if not root.is_dir():
+        try:
+            with os.scandir(root) as entries:
+                candidates = [entry for entry in entries if re.match(r"^\d+_", entry.name)]
+            resolved_root = root.resolve()
+        except OSError:
             continue
-        for meta_name in (layout["meta"], LAYOUTS["zh"]["meta"], LAYOUTS["en"]["meta"]):
-            for f in root.glob(f"*/{meta_name}"):
-                if not re.match(r"^\d+_", f.parent.name):
+        meta_names = tuple(dict.fromkeys((layout["meta"], LAYOUTS["zh"]["meta"], LAYOUTS["en"]["meta"])))
+        for entry in candidates:
+            resolved = resolved_root / entry.name
+            try:
+                if not entry.is_dir():
                     continue
-                resolved = f.parent.resolve()
-                if resolved in seen:
-                    continue
+                if entry.is_symlink() or (os.name == "nt" and entry.stat(follow_symlinks=False).st_reparse_tag):
+                    resolved = resolved.resolve()
+            except OSError:
+                continue
+            if resolved in seen:
+                continue
+            for meta_name in meta_names:
+                f = resolved / meta_name
                 try:
-                    meta = json.loads(f.read_text(encoding="utf-8-sig"))
+                    st = f.stat()
+                    stamp = st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_dev, st.st_ino
+                    cached = _read_run_meta(f, stamp)
                 except (OSError, ValueError):
                     continue
-                if isinstance(meta, dict) and {"mode", "status", "time", "sources"} <= meta.keys():
+                if cached is not None:
                     seen.add(resolved)
-                    result.append((f.parent, meta))
+                    result.append((root / entry.name, _copy_run_meta(*cached)))
+                    break
     return sorted(result, key=run_sort_key, reverse=True)
 
 
@@ -846,7 +887,24 @@ def describe(folder, meta, lang="zh"):
 
 
 class Window:
-    def __init__(self, root):
+    _FONT_FAMILIES = None
+    _METRIC_KEYS = ("lines", "rms", "norm", "cat", "state")
+    _RESIDUAL_LINE_RE = re.compile(r"^\s*\d+\s+")
+    _ALERT_LINE_RE = re.compile(r"warn|reject|singular|diverg|overflow", re.I)
+    _REPORT_SECTION_PREFIXES = (
+        "逐线结果",
+        "参数结果",
+        "拟合警告",
+        "预测谱 CAT",
+        "输入来源",
+        "Line-by-line Residuals",
+        "Parameter Summary",
+        "Fit Warnings",
+        "Predicted CAT",
+        "Input Sources",
+    )
+
+    def __init__(self, root, defer_project_load=False):
         self.root = root
         try:
             self.pref = json.loads(PREFS.read_text(encoding="utf8"))
@@ -867,6 +925,8 @@ class Window:
                 pass
 
         self._check_indicator_created = False
+        self._styles_initialized = False
+        self._styled_fonts = None
         self._active_report_kind = "empty"
         self._suppress_tree_select = False
         self._suppress_token = 0
@@ -886,6 +946,8 @@ class Window:
         self.qn_hint = tk.StringVar()
         self.draft_hint = tk.StringVar()
         self.edits = {}
+        self._edit_seq = 0
+        self._edit_revs = {}
         self.nq = tk.IntVar(value=0)
         self.publish = tk.BooleanVar(value=True)
         self.note = tk.StringVar()
@@ -899,6 +961,30 @@ class Window:
         self._update_url = ""
         self._update_available = False
         self._tree_idle_id = None
+        self._select_render_id = None
+        self._poll_id = None
+        self._project_queue = queue.Queue()
+        self._project_start_id = None
+        self._project_poll_id = None
+        self._load_gen = 0
+        self._loading_project = False
+        self._wheel_accum = {}
+        self._wheel_ts = {}
+        self._preflight_cache = {}
+        self._report_cache = {}
+        self._compare_cache = {}
+        self._folder_index = {}
+        self._latest_pub = None
+        self._latest_pub_resolved = None
+        self._latest_pub_name = None
+        self._last_visibility = {}
+        self._last_preview_key = None
+        self._last_report_key = None
+        self._last_go_state = None
+        self._last_continue_state = None
+        self._last_go_text = None
+        self._last_edit_btn_state = {}
+        self._last_draft_hint = ""
         self.busy = False
         self.items = []
         self.card_titles = {}
@@ -907,28 +993,45 @@ class Window:
         self.browse_buttons = {}
         self.edit_buttons = {}
         self.hist_buttons = {}
-        self.metric_vars = {k: tk.StringVar(value="—") for k in ("lines", "rms", "norm", "cat", "state")}
+        self.metric_vars = {k: tk.StringVar(value="—") for k in self._METRIC_KEYS}
+        self._metric_raw_vals = {k: "—" for k in self._METRIC_KEYS}
+        self._metric_colors = {k: THEME["text"] for k in self._METRIC_KEYS}
+        self._metric_items = {}
+        self._metrics_last_width = 0
         self.metric_labels = {}
         self.metric_title_labels = {}
 
         self._build_layout()
-        self.load_project(self.pref.get("last", ""))
+        self._bind_smooth_scrolling()
+        last_proj = self.pref.get("last", "")
+        if defer_project_load and last_proj:
+            self._project_start_id = root.after_idle(
+                lambda p=last_proj: self.load_project(p, async_load=True) if not self._closed else None
+            )
+        else:
+            self.load_project(last_proj)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._update_start_id = root.after_idle(self._start_update_check)
 
     def t(self, key, **kwargs):
         return tr(key, self.lang, **kwargs)
 
-    @staticmethod
-    def _pick_mono_font():
-        families = set(tkfont.families())
+    @classmethod
+    def _font_families(cls):
+        if cls._FONT_FAMILIES is None:
+            cls._FONT_FAMILIES = set(tkfont.families())
+        return cls._FONT_FAMILIES
+
+    @classmethod
+    def _pick_mono_font(cls):
+        families = cls._font_families()
         for name in ("Cascadia Mono", "Consolas", "Courier New"):
             if name in families:
                 return name
         return "TkFixedFont"
 
     def _pick_ui_font(self):
-        families = set(tkfont.families())
+        families = self._font_families()
         candidates = (
             ("Microsoft YaHei UI", "Segoe UI", "SimHei")
             if self.lang == "zh"
@@ -939,256 +1042,105 @@ class Window:
                 return name
         return "TkDefaultFont"
 
-    def _configure_styles(self):
-        style = ttk.Style(self.root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
+    @staticmethod
+    def _stat_key(path):
+        if not path:
+            return None
+        try:
+            p = Path(path)
+            if not p.is_file():
+                return None
+            st = p.stat()
+            return (str(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        except OSError:
+            return None
 
-        self.ui_font = self._pick_ui_font()
+    def _bump_edit_rev(self, k=None):
+        self._edit_seq += 1
+        if k is None:
+            self._edit_revs.clear()
+        else:
+            self._edit_revs[k] = self._edit_seq
+
+    def _set_edit(self, k, data):
+        self.edits[k] = data
+        self._bump_edit_rev(k)
+
+    def _pop_edit(self, k):
+        if k in self.edits:
+            self.edits.pop(k, None)
+            self._bump_edit_rev(k)
+
+    def _clear_edits(self):
+        if self.edits:
+            self.edits.clear()
+            self._bump_edit_rev()
+
+    @staticmethod
+    def _set_var_if_changed(var, value):
+        if var.get() != value:
+            var.set(value)
+
+    def _set_grid_visible(self, key, widget, visible):
+        if self._last_visibility.get(key) is visible:
+            return
+        self._last_visibility[key] = visible
+        if visible:
+            widget.grid()
+        else:
+            widget.grid_remove()
+
+    def _set_pack_visible(self, key, widget, visible, **pack_kwargs):
+        if self._last_visibility.get(key) is visible:
+            return
+        self._last_visibility[key] = visible
+        if visible:
+            widget.pack(**pack_kwargs)
+        else:
+            widget.pack_forget()
+
+    def _set_activity(self, active):
+        if not hasattr(self, "progress"):
+            return
+        if active:
+            if not self.progress.winfo_manager():
+                self.progress.pack(side="right", padx=(12, 0))
+            self.progress.start(16)
+        else:
+            self.progress.stop()
+            if self.progress.winfo_manager():
+                self.progress.pack_forget()
+
+    def _apply_style_fonts(self, style):
         ui = (self.ui_font, 9)
         ui_bold = (self.ui_font, 9, "bold")
         ui_title = (self.ui_font, 10, "bold")
         ui_small = (self.ui_font, 8)
+        fonts = (self.ui_font, self.mono_font)
+        if self._styled_fonts == fonts:
+            return
+        self._styled_fonts = fonts
 
-        style.configure(".", background=THEME["bg"], foreground=THEME["text"], font=ui)
-        style.configure("TFrame", background=THEME["bg"])
-        style.configure("Header.TFrame", background=THEME["surface"])
-        style.configure("Card.TFrame", background=THEME["surface"])
-        style.configure("Subtle.TFrame", background=THEME["surface_alt"])
-        style.configure("Status.TFrame", background=THEME["surface"])
-
-        style.configure("TLabel", background=THEME["bg"], foreground=THEME["text"], font=ui)
-        style.configure("Header.TLabel", background=THEME["surface"], foreground=THEME["text"], font=ui)
-        style.configure("AppTitle.TLabel", background=THEME["surface"], foreground=THEME["text"], font=(self.ui_font, 11, "bold"))
-        style.configure("CardTitle.TLabel", background=THEME["surface"], foreground=THEME["text"], font=ui_title)
-        style.configure("Card.TLabel", background=THEME["surface"], foreground=THEME["text"], font=ui)
-        style.configure("Muted.TLabel", background=THEME["surface"], foreground=THEME["muted"], font=ui)
-        style.configure("MutedBg.TLabel", background=THEME["bg"], foreground=THEME["muted"], font=ui)
-        style.configure("Draft.TLabel", background=THEME["bg"], foreground=THEME["warn"], font=ui_bold)
-        style.configure("Status.TLabel", background=THEME["surface"], foreground=THEME["muted"], font=ui_small)
-
-        style.configure("MetricKey.TLabel", background=THEME["surface_alt"], foreground=THEME["muted"], font=ui_small)
-        style.configure("MetricVal.TLabel", background=THEME["surface_alt"], foreground=THEME["text"], font=(self.mono_font, 10, "bold"))
-
-        style.configure("TSeparator", background=THEME["border"])
-
-        style.configure(
-            "TButton",
-            background=THEME["surface"],
-            foreground=THEME["text"],
-            bordercolor=THEME["border_strong"],
-            lightcolor=THEME["surface"],
-            darkcolor=THEME["surface"],
-            focuscolor=THEME["accent_soft"],
-            borderwidth=1,
-            relief="solid",
-            padding=(11, 5),
-            font=ui,
-        )
-        style.map(
-            "TButton",
-            background=[("active", THEME["surface_alt"]), ("pressed", "#E8EEF6"), ("disabled", THEME["surface_alt"])],
-            bordercolor=[("active", THEME["accent"]), ("disabled", THEME["border"])],
-            foreground=[("disabled", THEME["muted"])],
-        )
-
-        style.configure(
-            "Accent.TButton",
-            background=THEME["accent"],
-            foreground="#FFFFFF",
-            bordercolor=THEME["accent"],
-            lightcolor=THEME["accent"],
-            darkcolor=THEME["accent"],
-            focuscolor=THEME["accent"],
-            borderwidth=1,
-            relief="solid",
-            padding=(18, 7),
-            font=ui_bold,
-        )
-        style.map(
-            "Accent.TButton",
-            background=[("active", THEME["accent_hover"]), ("pressed", "#1E40AF"), ("disabled", "#94A3B8")],
-            bordercolor=[("active", THEME["accent_hover"]), ("disabled", "#94A3B8")],
-            foreground=[("disabled", "#F8FAFC")],
-        )
-
-        style.configure(
-            "Edited.TButton",
-            background=THEME["warn_bg"],
-            foreground=THEME["warn"],
-            bordercolor="#F59E0B",
-            lightcolor=THEME["warn_bg"],
-            darkcolor=THEME["warn_bg"],
-            focuscolor=THEME["warn_bg"],
-            borderwidth=1,
-            relief="solid",
-            padding=(11, 5),
-            font=ui_bold,
-        )
-        style.map("Edited.TButton", background=[("active", "#FEF3C7")])
-
-        style.configure(
-            "Ghost.TButton",
-            background=THEME["surface"],
-            foreground=THEME["accent"],
-            bordercolor=THEME["accent_border"],
-            lightcolor=THEME["surface"],
-            darkcolor=THEME["surface"],
-            focuscolor=THEME["accent_soft"],
-            borderwidth=1,
-            relief="solid",
-            padding=(10, 4),
-            font=ui,
-        )
-        style.map("Ghost.TButton", background=[("active", THEME["accent_soft"])])
-
-        style.configure(
-            "Update.TButton",
-            background=THEME["warn_bg"],
-            foreground=THEME["warn"],
-            bordercolor="#F59E0B",
-            lightcolor=THEME["warn_bg"],
-            darkcolor=THEME["warn_bg"],
-            focuscolor=THEME["warn_bg"],
-            borderwidth=1,
-            relief="solid",
-            padding=(10, 4),
-            font=ui_bold,
-        )
-        style.map("Update.TButton", background=[("active", "#FEF3C7")])
-
-        style.configure(
-            "Card.TRadiobutton",
-            background=THEME["surface"],
-            foreground=THEME["text"],
-            indicatorcolor=THEME["surface"],
-            focuscolor=THEME["surface"],
-            font=ui,
-        )
-        style.map("Card.TRadiobutton", indicatorcolor=[("selected", THEME["accent"])])
-
-        style.configure(
-            "Card.TCheckbutton",
-            background=THEME["surface"],
-            foreground=THEME["text"],
-            focuscolor=THEME["surface"],
-            font=ui,
-        )
-        if not self._check_indicator_created:
-            unchecked = tk.PhotoImage(master=self.root, width=18, height=14)
-            unchecked.put(THEME["border_strong"], to=(0, 0, 14, 14))
-            unchecked.put(THEME["surface"], to=(1, 1, 13, 13))
-            checked = tk.PhotoImage(master=self.root, width=18, height=14)
-            checked.put(THEME["accent"], to=(0, 0, 14, 14))
-            for x, y in ((3, 7), (4, 8), (5, 9), (6, 8), (7, 7), (8, 6), (9, 5), (10, 4)):
-                checked.put(THEME["surface"], to=(x, y, x + 1, y + 2))
-            self.check_indicators = (unchecked, checked)
-            style.element_create("Pickett.Checkbutton.indicator", "image", unchecked, ("selected", checked), sticky="")
-            self._check_indicator_created = True
-        style.layout("Card.TCheckbutton", [
-            ("Checkbutton.padding", {"sticky": "nswe", "children": [
-                ("Pickett.Checkbutton.indicator", {"side": "left", "sticky": ""}),
-                ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
-                    ("Checkbutton.label", {"sticky": "nswe"}),
-                ]}),
-            ]}),
-        ])
-
-        style.configure(
-            "TEntry",
-            fieldbackground=THEME["surface"],
-            foreground=THEME["text"],
-            bordercolor=THEME["border_strong"],
-            lightcolor=THEME["surface"],
-            darkcolor=THEME["surface"],
-            padding=(7, 5),
-        )
-        style.map(
-            "TEntry",
-            fieldbackground=[("readonly", THEME["surface_alt"])],
-            bordercolor=[("focus", THEME["accent"])],
-        )
-
-        style.configure(
-            "TSpinbox",
-            fieldbackground=THEME["surface"],
-            background=THEME["surface_alt"],
-            foreground=THEME["text"],
-            bordercolor=THEME["border_strong"],
-            arrowcolor=THEME["text"],
-            padding=(5, 3),
-        )
-
-        style.configure("TNotebook", background=THEME["bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
-        style.configure(
-            "TNotebook.Tab",
-            background="#E5EAF1",
-            foreground=THEME["muted"],
-            bordercolor=THEME["border"],
-            lightcolor="#E5EAF1",
-            darkcolor="#E5EAF1",
-            padding=(16, 7),
-            font=ui_bold,
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", THEME["surface"]), ("active", "#EEF2F7")],
-            foreground=[("selected", THEME["accent"]), ("active", THEME["text"])],
-            lightcolor=[("selected", THEME["surface"])],
-            darkcolor=[("selected", THEME["surface"])],
-            expand=[("selected", (0, 2, 0, 0))],
-        )
-
-        style.configure(
-            "Treeview",
-            background=THEME["surface"],
-            fieldbackground=THEME["surface"],
-            foreground=THEME["text"],
-            bordercolor=THEME["border"],
-            lightcolor=THEME["border"],
-            darkcolor=THEME["border"],
-            rowheight=27,
-            font=ui,
-        )
-        style.configure(
-            "Treeview.Heading",
-            background=THEME["surface_alt"],
-            foreground=THEME["muted"],
-            bordercolor=THEME["border"],
-            lightcolor=THEME["surface_alt"],
-            darkcolor=THEME["surface_alt"],
-            relief="flat",
-            padding=(8, 6),
-            font=ui_bold,
-        )
-        style.map(
-            "Treeview",
-            background=[("selected", THEME["accent_soft"])],
-            foreground=[("selected", THEME["text"])],
-        )
-        style.map("Treeview.Heading", background=[("active", "#EDF2F7")])
-
-        style.configure("TPanedwindow", background=THEME["bg"])
-        style.configure("Sash", sashthickness=6, gripcount=0, background=THEME["bg"])
-
-        style.configure(
-            "Vertical.TScrollbar",
-            background="#CBD5E1",
-            troughcolor=THEME["surface_alt"],
-            bordercolor=THEME["surface_alt"],
-            arrowcolor=THEME["muted"],
-            lightcolor="#CBD5E1",
-            darkcolor="#CBD5E1",
-        )
-        style.configure(
-            "Horizontal.TScrollbar",
-            background="#CBD5E1",
-            troughcolor=THEME["surface_alt"],
-            bordercolor=THEME["surface_alt"],
-            arrowcolor=THEME["muted"],
-            lightcolor="#CBD5E1",
-            darkcolor="#CBD5E1",
-        )
+        style.configure(".", font=ui)
+        style.configure("TLabel", font=ui)
+        style.configure("Header.TLabel", font=ui)
+        style.configure("AppTitle.TLabel", font=(self.ui_font, 11, "bold"))
+        style.configure("CardTitle.TLabel", font=ui_title)
+        style.configure("Card.TLabel", font=ui)
+        style.configure("Muted.TLabel", font=ui)
+        style.configure("MutedBg.TLabel", font=ui)
+        style.configure("Draft.TLabel", font=ui_bold)
+        style.configure("Status.TLabel", font=ui_small)
+        style.configure("TButton", font=ui)
+        style.configure("Accent.TButton", font=ui_bold)
+        style.configure("Edited.TButton", font=ui_bold)
+        style.configure("Ghost.TButton", font=ui)
+        style.configure("Update.TButton", font=ui_bold)
+        style.configure("Card.TRadiobutton", font=ui)
+        style.configure("Card.TCheckbutton", font=ui)
+        style.configure("TNotebook.Tab", font=ui_bold)
+        style.configure("Treeview", font=ui)
+        style.configure("Treeview.Heading", font=ui_bold)
 
         if hasattr(self, "preview_box"):
             self.preview_box.configure(font=ui)
@@ -1197,14 +1149,271 @@ class Window:
             self.preview_box.tag_configure("tag_err", foreground=THEME["danger"], font=ui_bold)
         if hasattr(self, "history_title_lbl"):
             self.history_title_lbl.configure(font=ui_title)
+        if hasattr(self, "_metric_key_font"):
+            self._metric_key_font.configure(family=self.ui_font)
+            self._layout_metrics_strip(force=True)
 
-    def _card(self, parent, title=None, right_widget_fn=None, pad=(14, 12), title_key=None):
-        outer = tk.Frame(parent, bg=THEME["surface"], highlightbackground=THEME["border"], highlightthickness=1)
-        body = ttk.Frame(outer, style="Card.TFrame", padding=pad)
-        body.pack(fill="both", expand=True)
+    def _configure_styles(self):
+        style = ttk.Style(self.root)
+        self.ui_font = self._pick_ui_font()
+        if not self._styles_initialized:
+            if "clam" in style.theme_names() and style.theme_use() != "clam":
+                style.theme_use("clam")
+
+            style.configure(".", background=THEME["bg"], foreground=THEME["text"])
+            style.configure("TFrame", background=THEME["bg"])
+            style.configure("Header.TFrame", background=THEME["surface"])
+            style.configure("Card.TFrame", background=THEME["surface"])
+            style.configure("Subtle.TFrame", background=THEME["surface_alt"])
+            style.configure("Status.TFrame", background=THEME["surface"])
+
+            style.configure("TLabel", background=THEME["bg"], foreground=THEME["text"])
+            style.configure("Header.TLabel", background=THEME["surface"], foreground=THEME["text"])
+            style.configure("AppTitle.TLabel", background=THEME["surface"], foreground=THEME["text"])
+            style.configure("CardTitle.TLabel", background=THEME["surface"], foreground=THEME["text"])
+            style.configure("Card.TLabel", background=THEME["surface"], foreground=THEME["text"])
+            style.configure("Muted.TLabel", background=THEME["surface"], foreground=THEME["muted"])
+            style.configure("MutedBg.TLabel", background=THEME["bg"], foreground=THEME["muted"])
+            style.configure("Draft.TLabel", background=THEME["bg"], foreground=THEME["warn"])
+            style.configure("Status.TLabel", background=THEME["surface"], foreground=THEME["muted"])
+
+            style.configure("MetricKey.TLabel", background=THEME["surface_alt"], foreground=THEME["muted"], font=(self.ui_font, 8))
+            style.configure("MetricVal.TLabel", background=THEME["surface_alt"], foreground=THEME["text"], font=(self.mono_font, 10, "bold"))
+
+            style.configure("TSeparator", background=THEME["border"])
+
+            style.configure(
+                "TButton",
+                background=THEME["surface"],
+                foreground=THEME["text"],
+                bordercolor=THEME["border_strong"],
+                lightcolor=THEME["surface"],
+                darkcolor=THEME["surface"],
+                focuscolor=THEME["accent_soft"],
+                borderwidth=1,
+                relief="solid",
+                padding=(11, 5),
+            )
+            style.map(
+                "TButton",
+                background=[("active", THEME["surface_alt"]), ("pressed", "#E8EEF6"), ("disabled", THEME["surface_alt"])],
+                bordercolor=[("active", THEME["accent"]), ("disabled", THEME["border"])],
+                foreground=[("disabled", THEME["muted"])],
+            )
+
+            style.configure(
+                "Accent.TButton",
+                background=THEME["accent"],
+                foreground="#FFFFFF",
+                bordercolor=THEME["accent"],
+                lightcolor=THEME["accent"],
+                darkcolor=THEME["accent"],
+                focuscolor=THEME["accent"],
+                borderwidth=1,
+                relief="solid",
+                padding=(18, 7),
+            )
+            style.map(
+                "Accent.TButton",
+                background=[("active", THEME["accent_hover"]), ("pressed", "#1E40AF"), ("disabled", "#94A3B8")],
+                bordercolor=[("active", THEME["accent_hover"]), ("disabled", "#94A3B8")],
+                foreground=[("disabled", "#F8FAFC")],
+            )
+
+            style.configure(
+                "Edited.TButton",
+                background=THEME["warn_bg"],
+                foreground=THEME["warn"],
+                bordercolor="#F59E0B",
+                lightcolor=THEME["warn_bg"],
+                darkcolor=THEME["warn_bg"],
+                focuscolor=THEME["warn_bg"],
+                borderwidth=1,
+                relief="solid",
+                padding=(11, 5),
+            )
+            style.map("Edited.TButton", background=[("active", "#FEF3C7")])
+
+            style.configure(
+                "Ghost.TButton",
+                background=THEME["surface"],
+                foreground=THEME["accent"],
+                bordercolor=THEME["accent_border"],
+                lightcolor=THEME["surface"],
+                darkcolor=THEME["surface"],
+                focuscolor=THEME["accent_soft"],
+                borderwidth=1,
+                relief="solid",
+                padding=(10, 4),
+            )
+            style.map("Ghost.TButton", background=[("active", THEME["accent_soft"])])
+
+            style.configure(
+                "Update.TButton",
+                background=THEME["warn_bg"],
+                foreground=THEME["warn"],
+                bordercolor="#F59E0B",
+                lightcolor=THEME["warn_bg"],
+                darkcolor=THEME["warn_bg"],
+                focuscolor=THEME["warn_bg"],
+                borderwidth=1,
+                relief="solid",
+                padding=(10, 4),
+            )
+            style.map("Update.TButton", background=[("active", "#FEF3C7")])
+
+            style.configure(
+                "Card.TRadiobutton",
+                background=THEME["surface"],
+                foreground=THEME["text"],
+                indicatorcolor=THEME["surface"],
+                focuscolor=THEME["surface"],
+            )
+            style.map("Card.TRadiobutton", indicatorcolor=[("selected", THEME["accent"])])
+
+            style.configure(
+                "Card.TCheckbutton",
+                background=THEME["surface"],
+                foreground=THEME["text"],
+                focuscolor=THEME["surface"],
+            )
+            if not self._check_indicator_created:
+                unchecked = tk.PhotoImage(master=self.root, width=18, height=14)
+                unchecked.put(THEME["border_strong"], to=(0, 0, 14, 14))
+                unchecked.put(THEME["surface"], to=(1, 1, 13, 13))
+                checked = tk.PhotoImage(master=self.root, width=18, height=14)
+                checked.put(THEME["accent"], to=(0, 0, 14, 14))
+                for x, y in ((3, 7), (4, 8), (5, 9), (6, 8), (7, 7), (8, 6), (9, 5), (10, 4)):
+                    checked.put(THEME["surface"], to=(x, y, x + 1, y + 2))
+                self.check_indicators = (unchecked, checked)
+                style.element_create("Pickett.Checkbutton.indicator", "image", unchecked, ("selected", checked), sticky="")
+                self._check_indicator_created = True
+            style.layout("Card.TCheckbutton", [
+                ("Checkbutton.padding", {"sticky": "nswe", "children": [
+                    ("Pickett.Checkbutton.indicator", {"side": "left", "sticky": ""}),
+                    ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                        ("Checkbutton.label", {"sticky": "nswe"}),
+                    ]}),
+                ]}),
+            ])
+
+            style.configure(
+                "TEntry",
+                fieldbackground=THEME["surface"],
+                foreground=THEME["text"],
+                bordercolor=THEME["border_strong"],
+                lightcolor=THEME["surface"],
+                darkcolor=THEME["surface"],
+                padding=(7, 5),
+            )
+            style.map(
+                "TEntry",
+                fieldbackground=[("readonly", THEME["surface_alt"])],
+                bordercolor=[("focus", THEME["accent"])],
+            )
+
+            style.configure(
+                "TSpinbox",
+                fieldbackground=THEME["surface"],
+                background=THEME["surface_alt"],
+                foreground=THEME["text"],
+                bordercolor=THEME["border_strong"],
+                arrowcolor=THEME["text"],
+                padding=(5, 3),
+            )
+
+            style.configure("TNotebook", background=THEME["bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
+            style.configure(
+                "TNotebook.Tab",
+                background="#E5EAF1",
+                foreground=THEME["muted"],
+                bordercolor=THEME["border"],
+                lightcolor="#E5EAF1",
+                darkcolor="#E5EAF1",
+                padding=(16, 7),
+            )
+            style.map(
+                "TNotebook.Tab",
+                background=[("selected", THEME["surface"]), ("active", "#EEF2F7")],
+                foreground=[("selected", THEME["accent"]), ("active", THEME["text"])],
+                lightcolor=[("selected", THEME["surface"])],
+                darkcolor=[("selected", THEME["surface"])],
+                expand=[("selected", (0, 2, 0, 0))],
+            )
+
+            style.configure(
+                "Treeview",
+                background=THEME["surface"],
+                fieldbackground=THEME["surface"],
+                foreground=THEME["text"],
+                bordercolor=THEME["border"],
+                lightcolor=THEME["border"],
+                darkcolor=THEME["border"],
+                rowheight=27,
+            )
+            style.configure(
+                "Treeview.Heading",
+                background=THEME["surface_alt"],
+                foreground=THEME["muted"],
+                bordercolor=THEME["border"],
+                lightcolor=THEME["surface_alt"],
+                darkcolor=THEME["surface_alt"],
+                relief="flat",
+                padding=(8, 6),
+            )
+            style.map(
+                "Treeview",
+                background=[("selected", THEME["accent_soft"])],
+                foreground=[("selected", THEME["text"])],
+            )
+            style.map("Treeview.Heading", background=[("active", "#EDF2F7")])
+
+            style.configure("TPanedwindow", background=THEME["bg"])
+            style.configure("Sash", sashthickness=6, gripcount=0, background=THEME["bg"])
+
+            style.configure(
+                "Vertical.TScrollbar",
+                background="#CBD5E1",
+                troughcolor=THEME["surface_alt"],
+                bordercolor=THEME["surface_alt"],
+                arrowcolor=THEME["muted"],
+                lightcolor="#CBD5E1",
+                darkcolor="#CBD5E1",
+            )
+            style.configure(
+                "Horizontal.TScrollbar",
+                background="#CBD5E1",
+                troughcolor=THEME["surface_alt"],
+                bordercolor=THEME["surface_alt"],
+                arrowcolor=THEME["muted"],
+                lightcolor="#CBD5E1",
+                darkcolor="#CBD5E1",
+            )
+            style.configure(
+                "Slim.Horizontal.TProgressbar",
+                troughcolor=THEME["surface_alt"],
+                background=THEME["accent"],
+                bordercolor=THEME["border"],
+                lightcolor=THEME["accent"],
+                darkcolor=THEME["accent"],
+                thickness=6,
+            )
+            self._styles_initialized = True
+
+        self._apply_style_fonts(style)
+
+    def _card(self, parent, title=None, right_widget_fn=None, pad=(14, 10), title_key=None):
+        outer = tk.Frame(
+            parent,
+            bg=THEME["surface"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=pad[0],
+            pady=pad[1],
+        )
         if title or right_widget_fn:
-            head = ttk.Frame(body, style="Card.TFrame")
-            head.pack(fill="x", pady=(0, 8))
+            head = tk.Frame(outer, bg=THEME["surface"])
+            head.pack(fill="x", pady=(0, 6))
             if title:
                 lbl = ttk.Label(head, text=title, style="CardTitle.TLabel")
                 lbl.pack(side="left")
@@ -1212,9 +1421,65 @@ class Window:
                     self.card_titles[title_key] = lbl
             if right_widget_fn:
                 right_widget_fn(head)
-        content = ttk.Frame(body, style="Card.TFrame")
-        content.pack(fill="both", expand=True)
-        return outer, content
+            content = tk.Frame(outer, bg=THEME["surface"])
+            content.pack(fill="both", expand=True)
+            return outer, content
+        return outer, outer
+
+    def _bind_smooth_scrolling(self):
+        if sys.platform == "win32":
+            self.root.bind_all("<MouseWheel>", lambda e: self._on_mousewheel(e, horizontal=False), add="+")
+            self.root.bind_all("<Shift-MouseWheel>", lambda e: self._on_mousewheel(e, horizontal=True), add="+")
+
+    @staticmethod
+    def _find_scrollable_widget(widget):
+        cur = widget
+        while cur is not None:
+            if isinstance(cur, (tk.Text, ttk.Treeview)):
+                return cur
+            if isinstance(cur, (tk.Tk, tk.Toplevel)):
+                return None
+            cur = cur.master
+        return None
+
+    def _on_mousewheel(self, event, horizontal=False):
+        if self._closed or not getattr(event, "delta", 0):
+            return None
+        try:
+            under = self.root.winfo_containing(event.x_root, event.y_root)
+        except (tk.TclError, KeyError):
+            return None
+        target = self._find_scrollable_widget(under)
+        if target is None:
+            return None
+        if horizontal and not isinstance(target, tk.Text):
+            return None
+        try:
+            lo, hi = target.xview() if horizontal else target.yview()
+        except tk.TclError:
+            return None
+        if lo <= 0.0 and hi >= 1.0:
+            return "break"
+
+        key = (str(target), horizontal)
+        now = time.monotonic()
+        delta_units = -float(event.delta) / 40.0
+        prev = self._wheel_accum.get(key, 0.0)
+        if now - self._wheel_ts.get(key, 0.0) > 0.25 or (prev * delta_units < 0):
+            prev = 0.0
+        total = prev + delta_units
+        steps = int(total)
+        self._wheel_accum[key] = total - steps
+        self._wheel_ts[key] = now
+        if steps:
+            try:
+                if horizontal:
+                    target.xview_scroll(steps * 2, "units")
+                else:
+                    target.yview_scroll(steps, "units")
+            except tk.TclError:
+                pass
+        return "break"
 
     def _populate_lang_menu(self):
         self.lang_menu.delete(0, "end")
@@ -1249,17 +1514,42 @@ class Window:
     def _update_project_header(self, archive_dir=None):
         p = self.project.get()
         if p:
-            self.project_name.set(self.t("header.project_prefix", name=Path(p).name))
+            self._set_var_if_changed(self.project_name, self.t("header.project_prefix", name=Path(p).name))
             target = Path(archive_dir) if archive_dir else (Path(p) / project_layout(p, self.lang)["root"])
-            self.result_dir.set(str(target))
+            self._set_var_if_changed(self.result_dir, str(target))
         else:
-            self.project_name.set(self.t("header.no_project"))
-            self.result_dir.set(self.t("header.select_project_hint"))
+            self._set_var_if_changed(self.project_name, self.t("header.no_project"))
+            self._set_var_if_changed(self.result_dir, self.t("header.select_project_hint"))
 
-    def _on_tree_select(self, _event=None):
-        if self._suppress_tree_select:
+    def _cancel_select_render(self):
+        if self._select_render_id is not None:
+            try:
+                self.root.after_cancel(self._select_render_id)
+            except tk.TclError:
+                pass
+            self._select_render_id = None
+
+    def _flush_pending_selection_render(self):
+        if self._select_render_id is not None:
+            self._cancel_select_render()
+            self.show()
+
+    def _render_selected_report(self):
+        self._select_render_id = None
+        if self._closed:
             return
         self.show()
+
+    def _on_tree_select(self, _event=None):
+        if self._suppress_tree_select or self._closed:
+            return
+        vals = self.selected()
+        if len(vals) == 1:
+            self._set_metrics(vals[0][1])
+        else:
+            self._set_metrics(None)
+        self._cancel_select_render()
+        self._select_render_id = self.root.after(25, self._render_selected_report)
 
     def _release_tree_select_suppression(self, token):
         if token == self._suppress_token:
@@ -1298,7 +1588,7 @@ class Window:
             self._update_queue.put(data)
 
         threading.Thread(target=worker, daemon=True).start()
-        self._update_poll_id = self.root.after(200, self._poll_update_check)
+        self._update_poll_id = self.root.after(50, self._poll_update_check)
 
     def _poll_update_check(self):
         if self._closed:
@@ -1312,7 +1602,7 @@ class Window:
         try:
             data = self._update_queue.get_nowait()
         except queue.Empty:
-            self._update_poll_id = self.root.after(200, self._poll_update_check)
+            self._update_poll_id = self.root.after(50, self._poll_update_check)
             return
         self._update_poll_id = None
         self._update_checked = True
@@ -1356,8 +1646,7 @@ class Window:
             btn.configure(text=self.t(key))
         for cid, heading_key, _width, anchor, _stretch in self._tree_cols:
             self.tree.heading(cid, text=self.t(heading_key), anchor=anchor)
-        for mkey, lbl in self.metric_title_labels.items():
-            lbl.configure(text=self.t(f"metric.{mkey}"))
+        self._refresh_metric_titles()
 
         selected_folders = {folder.resolve() for folder, _ in self.selected()}
         focused_folder = None
@@ -1368,7 +1657,18 @@ class Window:
                 focused_folder = None
         was_compare = self._active_report_kind == "compare" and len(selected_folders) == 2
 
-        self.history(preserve_selection=selected_folders, preserve_focus=focused_folder)
+        self._last_edit_btn_state.clear()
+        self._last_go_text = None
+        self._last_preview_key = None
+        self._last_report_key = None
+        self._last_draft_hint = None
+
+        self.history(
+            preserve_selection=selected_folders,
+            preserve_focus=focused_folder,
+            reload_disk=False,
+            skip_clear_report=bool(selected_folders),
+        )
         self.refresh()
 
         if was_compare and len(self.selected()) == 2:
@@ -1378,16 +1678,16 @@ class Window:
 
         if self.busy:
             self.status.set(self.t("status.running_mode", mode=self.t(f"mode.{self.mode.get()}")))
+        elif self._loading_project:
+            self.status.set(self.t("status.loading_project"))
 
     def _build_layout(self):
-        # Top application header
+        # Top application header (flattened containers for fast Win32 layout)
         header_wrap = tk.Frame(self.root, bg=THEME["surface"])
         header_wrap.pack(fill="x")
-        header = ttk.Frame(header_wrap, style="Header.TFrame", padding=(16, 10, 16, 7))
+        header = tk.Frame(header_wrap, bg=THEME["surface"], padx=16, pady=8)
         header.pack(fill="x")
-        brand = ttk.Frame(header, style="Header.TFrame")
-        brand.pack(side="left")
-        ttk.Label(brand, text="Pickett Runner", style="AppTitle.TLabel").pack(side="left")
+        ttk.Label(header, text="Pickett Runner", style="AppTitle.TLabel").pack(side="left")
         self.about_btn = ttk.Button(header, text=self.t("header.about"), style="Ghost.TButton", command=self.show_about)
         self.about_btn.pack(side="right")
         self.lang_btn = ttk.Button(header, text=self.t("header.language"), style="Ghost.TButton", command=self._show_lang_menu)
@@ -1401,7 +1701,7 @@ class Window:
         self.lang_menu = tk.Menu(self.root, tearoff=0)
         tk.Frame(header_wrap, bg=THEME["border"], height=1).pack(fill="x")
 
-        project_bar = ttk.Frame(header_wrap, style="Header.TFrame", padding=(16, 6, 16, 8))
+        project_bar = tk.Frame(header_wrap, bg=THEME["surface"], padx=16, pady=7)
         project_bar.pack(fill="x")
         self.switch_proj_btn = ttk.Button(project_bar, text=self.t("header.switch_project"), command=self.choose_project)
         self.switch_proj_btn.pack(side="right", padx=(10, 0))
@@ -1410,32 +1710,35 @@ class Window:
         proj_entry.pack(side="left", fill="x", expand=True)
         tk.Frame(header_wrap, bg=THEME["border"], height=1).pack(fill="x")
 
-        # Main workspace
-        workspace = ttk.Frame(self.root, padding=(14, 10, 14, 8))
-        workspace.pack(fill="both", expand=True)
+        # Bottom status bar (packed before notebook so it stays pinned at bottom)
+        status_wrap = tk.Frame(self.root, bg=THEME["surface"])
+        status_wrap.pack(fill="x", side="bottom")
+        tk.Frame(status_wrap, bg=THEME["border"], height=1).pack(fill="x")
+        status_bar = tk.Frame(status_wrap, bg=THEME["surface"], padx=14, pady=5)
+        status_bar.pack(fill="x")
+        ttk.Label(status_bar, textvariable=self.status, style="Status.TLabel").pack(side="left")
+        self.progress = ttk.Progressbar(
+            status_bar,
+            mode="indeterminate",
+            length=110,
+            style="Slim.Horizontal.TProgressbar",
+        )
 
-        self.tabs = ttk.Notebook(workspace)
-        self.tabs.pack(fill="both", expand=True)
+        # Main workspace directly in root (eliminates redundant wrapper depth)
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, padx=14, pady=(10, 8))
 
-        self.main = ttk.Frame(self.tabs, padding=(12, 12, 12, 10))
-        self.hist = ttk.Frame(self.tabs, padding=(12, 10, 12, 10))
+        self.main = tk.Frame(self.tabs, bg=THEME["bg"], padx=12, pady=8)
+        self.hist = tk.Frame(self.tabs, bg=THEME["bg"], padx=12, pady=10)
         self.tabs.add(self.main, text=self.t("tab.run"))
         self.tabs.add(self.hist, text=self.t("tab.history"))
 
         self._build_run_tab()
         self._build_history_tab()
 
-        # Bottom status bar
-        status_wrap = tk.Frame(self.root, bg=THEME["surface"])
-        status_wrap.pack(fill="x", side="bottom", before=workspace)
-        tk.Frame(status_wrap, bg=THEME["border"], height=1).pack(fill="x")
-        status_bar = ttk.Frame(status_wrap, style="Status.TFrame", padding=(14, 5))
-        status_bar.pack(fill="x")
-        ttk.Label(status_bar, textvariable=self.status, style="Status.TLabel").pack(side="left")
-
     def _build_run_tab(self):
-        actions = ttk.Frame(self.main)
-        actions.pack(fill="x", pady=(0, 8))
+        actions = tk.Frame(self.main, bg=THEME["bg"])
+        actions.pack(fill="x", pady=(0, 6))
         self.go = ttk.Button(actions, text=self.t(f"run_btn.{MODE_IDS[0]}"), style="Accent.TButton", command=self.start)
         self.go.pack(side="right")
         ttk.Label(actions, textvariable=self.draft_hint, style="Draft.TLabel").pack(side="left")
@@ -1452,11 +1755,11 @@ class Window:
             self.fullpaths_cb.pack(side="right")
 
         card1, c1 = self._card(self.main, self.t("run.card1_title"), right_widget_fn=mode_right, title_key="run.card1_title")
-        card1.pack(fill="x", pady=(0, 10))
+        card1.pack(fill="x", pady=(0, 8))
         c1.columnconfigure(1, weight=1)
 
-        switches = ttk.Frame(c1, style="Card.TFrame")
-        switches.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        switches = tk.Frame(c1, bg=THEME["surface"])
+        switches.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
         self.mode_lbl = ttk.Label(switches, text=self.t("run.mode_label"), style="Muted.TLabel")
         self.mode_lbl.pack(side="left", padx=(0, 6))
         for mode_id in MODE_IDS:
@@ -1474,36 +1777,35 @@ class Window:
         self.controls = {}
         for i, k in enumerate(FILE_KEYS, 1):
             title = ttk.Label(c1, text=self.t(f"file.{k}"), style="Card.TLabel", width=15)
-            title.grid(row=i, column=0, sticky="w", pady=5)
+            title.grid(row=i, column=0, sticky="w", pady=3)
             self.file_title_labels[k] = title
             entry = ttk.Entry(c1, textvariable=self.filelabels[k], state="readonly")
-            entry.grid(row=i, column=1, sticky="ew", padx=(4, 8), pady=5)
+            entry.grid(row=i, column=1, sticky="ew", padx=(4, 8), pady=3)
             browse = ttk.Button(c1, text=self.t("file.browse"), command=lambda k=k: self.browse(k))
-            browse.grid(row=i, column=2, pady=5)
+            browse.grid(row=i, column=2, pady=3)
             self.browse_buttons[k] = browse
             edit = None
             if k in ("par", "int"):
                 edit = ttk.Button(c1, text=self.t("file.edit_copy"), command=lambda k=k: self.editor(k))
-                edit.grid(row=i, column=3, padx=(6, 0), pady=5)
+                edit.grid(row=i, column=3, padx=(6, 0), pady=3)
                 self.edit_buttons[k] = edit
             self.controls[k] = [w for w in (title, entry, browse, edit) if w is not None]
 
-        self.continue_row = ttk.Frame(c1, style="Card.TFrame")
-        self.continue_row.grid(row=5, column=1, columnspan=3, sticky="w", padx=(4, 0), pady=(6, 0))
-        self.continue_button = ttk.Button(self.continue_row, text=self.t("run.use_latest_par"), command=self.latest)
-        self.continue_button.pack(side="left")
+        self.continue_button = ttk.Button(c1, text=self.t("run.use_latest_par"), command=self.latest)
+        self.continue_button.grid(row=5, column=1, columnspan=3, sticky="w", padx=(4, 0), pady=(4, 0))
+        self.continue_row = self.continue_button
 
         # Card 2: Note & validation options
         card2, c2 = self._card(self.main, self.t("run.card2_title"), title_key="run.card2_title")
-        card2.pack(fill="x", pady=(0, 10))
+        card2.pack(fill="x", pady=(0, 8))
         c2.columnconfigure(1, weight=1)
 
         self.note_lbl = ttk.Label(c2, text=self.t("run.note_label"), style="Card.TLabel", width=15)
-        self.note_lbl.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        ttk.Entry(c2, textvariable=self.note).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 8))
+        self.note_lbl.grid(row=0, column=0, sticky="w", pady=(0, 6))
+        ttk.Entry(c2, textvariable=self.note).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
 
-        self.qn_box = ttk.Frame(c2, style="Card.TFrame")
-        self.qn_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.qn_box = tk.Frame(c2, bg=THEME["surface"])
+        self.qn_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.check_qn_cb = ttk.Checkbutton(
             self.qn_box,
             text=self.t("run.check_qn"),
@@ -1512,7 +1814,7 @@ class Window:
             command=self.refresh,
         )
         self.check_qn_cb.pack(side="left")
-        self.qn_options = ttk.Frame(self.qn_box, style="Card.TFrame")
+        self.qn_options = tk.Frame(self.qn_box, bg=THEME["surface"])
         self.qn_options.pack(side="left", padx=(12, 0))
         self.per_level_lbl = ttk.Label(self.qn_options, text=self.t("run.per_level"), style="Card.TLabel")
         self.per_level_lbl.pack(side="left")
@@ -1534,23 +1836,22 @@ class Window:
         )
         self.qn_help_btn.pack(side="right")
 
-        self.publish_row = ttk.Frame(c2, style="Card.TFrame")
-        self.publish_row.grid(row=2, column=0, columnspan=2, sticky="w")
         self.publish_button = ttk.Checkbutton(
-            self.publish_row,
+            c2,
             text=self.t("run.publish_cat"),
             variable=self.publish,
             style="Card.TCheckbutton",
         )
-        self.publish_button.pack(side="left")
+        self.publish_button.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.publish_row = self.publish_button
 
         # Card 3: Live preflight summary (fills remaining vertical space cleanly)
         def precheck_right(parent):
-            self.recheck_btn = ttk.Button(parent, text=self.t("run.recheck"), command=self.refresh)
+            self.recheck_btn = ttk.Button(parent, text=self.t("run.recheck"), command=lambda: self.refresh(force=True))
             self.recheck_btn.pack(side="right")
 
         card3, c3 = self._card(self.main, self.t("run.card3_title"), right_widget_fn=precheck_right, title_key="run.card3_title")
-        card3.pack(fill="both", expand=True, pady=(0, 10))
+        card3.pack(fill="both", expand=True, pady=(0, 4))
         self.preview_box = tk.Text(
             c3,
             height=6,
@@ -1576,20 +1877,120 @@ class Window:
 
         self.note.trace_add("write", lambda *_: self.update_draft_hint())
 
+    def _build_metrics_strip(self, parent):
+        self._metric_key_font = tkfont.Font(root=self.root, family=self.ui_font, size=8)
+        self._metric_val_font = tkfont.Font(root=self.root, family=self.mono_font, size=10, weight="bold")
+        key_h = self._metric_key_font.metrics("linespace")
+        val_h = self._metric_val_font.metrics("linespace")
+        canvas_h = max(46, key_h + val_h + 15)
+
+        self.metrics_canvas = tk.Canvas(
+            parent,
+            height=canvas_h,
+            bg=THEME["surface"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self.metrics_canvas.pack(fill="x", pady=(0, 8))
+        for mkey in self._METRIC_KEYS:
+            rect = self.metrics_canvas.create_rectangle(
+                0, 0, 10, canvas_h - 1,
+                fill=THEME["surface_alt"],
+                outline=THEME["border"],
+                width=1,
+            )
+            title_id = self.metrics_canvas.create_text(
+                10, 6,
+                anchor="nw",
+                text=self.t(f"metric.{mkey}"),
+                fill=THEME["muted"],
+                font=self._metric_key_font,
+            )
+            val_id = self.metrics_canvas.create_text(
+                10, 6 + key_h + 2,
+                anchor="nw",
+                text="—",
+                fill=THEME["text"],
+                font=self._metric_val_font,
+            )
+            self._metric_items[mkey] = (rect, title_id, val_id)
+        self.metrics_canvas.bind("<Configure>", self._on_metrics_configure)
+
+    def _clip_metric_text(self, text, font_obj, max_px):
+        if max_px <= 16 or font_obj.measure(text) <= max_px:
+            return text
+        ellipsis = "…"
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font_obj.measure(text[:mid] + ellipsis) <= max_px:
+                lo = mid
+            else:
+                hi = mid - 1
+        return (text[:lo] + ellipsis) if lo > 0 else ellipsis
+
+    def _on_metrics_configure(self, event):
+        if abs(event.width - self._metrics_last_width) >= 1:
+            self._layout_metrics_strip(width=event.width)
+
+    def _layout_metrics_strip(self, width=None, force=False):
+        if not hasattr(self, "metrics_canvas"):
+            return
+        w = width if width is not None else self.metrics_canvas.winfo_width()
+        if w < 20:
+            return
+        key_h = self._metric_key_font.metrics("linespace")
+        val_h = self._metric_val_font.metrics("linespace")
+        pad_y = 6
+        gap_y = 2
+        h = max(46, pad_y + key_h + gap_y + val_h + pad_y)
+        if force or int(self.metrics_canvas.cget("height")) != h:
+            self.metrics_canvas.configure(height=h)
+        self._metrics_last_width = w
+        gap = 6
+        n = len(self._METRIC_KEYS)
+        box_w = (w - gap * (n - 1)) / n
+        max_text_w = max(20, int(box_w) - 18)
+        for idx, mkey in enumerate(self._METRIC_KEYS):
+            x0 = round(idx * (box_w + gap))
+            x1 = (w - 1) if idx == n - 1 else round(x0 + box_w) - 1
+            rect, title_id, val_id = self._metric_items[mkey]
+            self.metrics_canvas.coords(rect, x0, 0, x1, h - 1)
+            self.metrics_canvas.coords(title_id, x0 + 10, pad_y)
+            self.metrics_canvas.coords(val_id, x0 + 10, pad_y + key_h + gap_y)
+            self.metrics_canvas.itemconfigure(
+                title_id,
+                text=self._clip_metric_text(self.t(f"metric.{mkey}"), self._metric_key_font, max_text_w),
+            )
+            self.metrics_canvas.itemconfigure(
+                val_id,
+                text=self._clip_metric_text(self._metric_raw_vals[mkey], self._metric_val_font, max_text_w),
+                fill=self._metric_colors[mkey],
+            )
+
+    def _refresh_metric_titles(self):
+        if not hasattr(self, "metrics_canvas"):
+            return
+        w = self.metrics_canvas.winfo_width()
+        n = len(self._METRIC_KEYS)
+        max_text_w = max(20, int((w - 6 * (n - 1)) / n) - 18) if w >= 20 else 9999
+        for mkey in self._METRIC_KEYS:
+            _rect, title_id, _val_id = self._metric_items[mkey]
+            self.metrics_canvas.itemconfigure(
+                title_id,
+                text=self._clip_metric_text(self.t(f"metric.{mkey}"), self._metric_key_font, max_text_w),
+            )
+
     def _build_history_tab(self):
-        top_info = ttk.Frame(self.hist)
-        top_info.pack(fill="x", pady=(0, 6))
-        self.history_title_lbl = ttk.Label(top_info, textvariable=self.history_title, font=(self.ui_font, 10, "bold"))
+        self.history_title_lbl = ttk.Label(self.hist, textvariable=self.history_title, font=(self.ui_font, 10, "bold"))
         self.history_title_lbl.pack(anchor="w")
         self.history_tip_lbl = ttk.Label(
-            top_info,
+            self.hist,
             text=self.t("hist.tip"),
             style="MutedBg.TLabel",
         )
-        self.history_tip_lbl.pack(anchor="w")
+        self.history_tip_lbl.pack(anchor="w", pady=(0, 6))
 
-        hb = ttk.Frame(self.hist)
-        hb.pack(fill="x", pady=(0, 8))
         groups = (
             [("hist.btn_fit", lambda: self.open_item("fit", "model.fit")),
              ("hist.btn_cat", lambda: self.open_item("predict", "model.cat")),
@@ -1600,10 +2001,10 @@ class Window:
              ("hist.btn_copy", self.copy_report),
              ("hist.btn_export", self.export)],
         )
-        files_and_parameters = ttk.Frame(hb)
+        files_and_parameters = tk.Frame(self.hist, bg=THEME["bg"])
         files_and_parameters.pack(fill="x", pady=(0, 5))
-        summaries = ttk.Frame(hb)
-        summaries.pack(fill="x")
+        summaries = tk.Frame(self.hist, bg=THEME["bg"])
+        summaries.pack(fill="x", pady=(0, 8))
         for i, (row, group) in enumerate(zip((files_and_parameters, files_and_parameters, summaries), groups)):
             if i == 1:
                 ttk.Separator(row, orient="vertical").pack(side="left", fill="y", padx=8, pady=2)
@@ -1615,15 +2016,19 @@ class Window:
         pane = ttk.PanedWindow(self.hist, orient="vertical")
         pane.pack(fill="both", expand=True)
 
-        # Upper pane: Runs table
-        upper_card = tk.Frame(pane, bg=THEME["surface"], highlightbackground=THEME["border"], highlightthickness=1)
-        upper_body = ttk.Frame(upper_card, style="Card.TFrame", padding=(10, 10, 10, 8))
-        upper_body.pack(fill="both", expand=True)
-
-        tree_wrap = ttk.Frame(upper_body, style="Card.TFrame")
-        tree_wrap.pack(fill="both", expand=True)
+        # Upper pane: Runs table (single flat frame instead of 3 nested wrappers)
+        upper_card = tk.Frame(
+            pane,
+            bg=THEME["surface"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=10,
+            pady=8,
+        )
+        upper_card.rowconfigure(0, weight=1)
+        upper_card.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(
-            tree_wrap,
+            upper_card,
             columns=("name", "lines", "rms", "state", "pub"),
             show="headings",
             selectmode="extended",
@@ -1644,40 +2049,32 @@ class Window:
         self.tree.tag_configure("fail", foreground=THEME["danger"], background=THEME["danger_bg"])
         self.tree.tag_configure("published", foreground=THEME["accent"])
 
-        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        tree_scroll = ttk.Scrollbar(upper_card, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        tree_scroll.pack(side="right", fill="y")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll.grid(row=0, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Double-1>", lambda _: self.open_default_item())
 
-        # Lower pane: Summary metrics strip + highlighted report text
-        lower_card = tk.Frame(pane, bg=THEME["surface"], highlightbackground=THEME["border"], highlightthickness=1)
-        lower_body = ttk.Frame(lower_card, style="Card.TFrame", padding=10)
-        lower_body.pack(fill="both", expand=True)
+        # Lower pane: 1-HWND Canvas metrics strip + highlighted report text
+        lower_card = tk.Frame(
+            pane,
+            bg=THEME["surface"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=10,
+            pady=10,
+        )
+        self._build_metrics_strip(lower_card)
 
-        metrics = ttk.Frame(lower_body, style="Card.TFrame")
-        metrics.pack(fill="x", pady=(0, 8))
-        for idx, mkey in enumerate(("lines", "rms", "norm", "cat", "state")):
-            box = tk.Frame(metrics, bg=THEME["surface_alt"], highlightbackground=THEME["border"], highlightthickness=1)
-            box.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 6, 0))
-            inner = ttk.Frame(box, style="Subtle.TFrame", padding=(10, 5))
-            inner.pack(fill="x")
-            title_lbl = ttk.Label(inner, text=self.t(f"metric.{mkey}"), style="MetricKey.TLabel")
-            title_lbl.pack(anchor="w")
-            self.metric_title_labels[mkey] = title_lbl
-            val_lbl = ttk.Label(inner, textvariable=self.metric_vars[mkey], style="MetricVal.TLabel")
-            val_lbl.pack(anchor="w", pady=(1, 0))
-            self.metric_labels[mkey] = val_lbl
-
-        self.report = self.textbox(lower_body, readonly=True)
+        self.report = self.textbox(lower_card, readonly=True)
         self.report.configure(height=10)
         self._configure_report_tags(self.report)
 
         pane.add(upper_card, weight=2)
         pane.add(lower_card, weight=3)
 
-    def textbox(self, parent, readonly=False):
+    def textbox(self, parent, readonly=False, undo=False):
         outer = tk.Frame(parent, bg=THEME["surface"], highlightbackground=THEME["border"], highlightthickness=1)
         outer.pack(fill="both", expand=True)
         t = tk.Text(
@@ -1692,6 +2089,9 @@ class Window:
             relief="flat",
             padx=10,
             pady=8,
+            undo=undo,
+            maxundo=-1 if undo else 0,
+            autoseparators=undo,
         )
         y = ttk.Scrollbar(outer, command=t.yview)
         x = ttk.Scrollbar(outer, orient="horizontal", command=t.xview)
@@ -1716,6 +2116,10 @@ class Window:
         t.tag_configure("diff_hunk", foreground=THEME["accent"], background=THEME["accent_soft"])
 
     def _set_preview(self, entries):
+        preview_key = (self.lang, tuple(entries))
+        if preview_key == self._last_preview_key:
+            return
+        self._last_preview_key = preview_key
         self.preview_box.configure(state="normal")
         self.preview_box.delete("1.0", "end")
         if not entries:
@@ -1731,30 +2135,57 @@ class Window:
 
     def _set_metrics(self, meta=None):
         if not meta:
-            for k in self.metric_vars:
-                self.metric_vars[k].set("—")
-                self.metric_labels[k].configure(foreground=THEME["text"])
-            return
-        self.metric_vars["lines"].set(self.t("metric.lines_val", count=meta["lines"]) if "lines" in meta else "—")
-        if meta.get("rms"):
-            khz = format_rms_khz(meta["rms"], lang=self.lang)
-            self.metric_vars["rms"].set(khz if khz else f"{meta['rms']} MHz")
+            values = {k: "—" for k in self._METRIC_KEYS}
+            state_color = THEME["text"]
         else:
-            self.metric_vars["rms"].set("—")
-        self.metric_vars["norm"].set(meta.get("norm") or "—")
-        if "cat_lines" in meta:
-            suffix = self.t("metric.published_suffix") if meta.get("published") else ""
-            self.metric_vars["cat"].set(self.t("metric.cat_val", count=meta["cat_lines"], suffix=suffix))
-        else:
-            self.metric_vars["cat"].set("—")
-        status_id = normalize_status(meta.get("status_id") or meta.get("status"))
-        state_disp = self.t(f"status.{status_id}") if status_id else meta.get("status", "—")
-        self.metric_vars["state"].set(state_disp)
-        color = THEME["success"] if status_id == "done" else THEME["danger"] if status_id == "failed" else THEME["text"]
-        self.metric_labels["state"].configure(foreground=color)
+            lines_val = self.t("metric.lines_val", count=meta["lines"]) if "lines" in meta else "—"
+            if meta.get("rms"):
+                khz = format_rms_khz(meta["rms"], lang=self.lang)
+                rms_val = khz if khz else f"{meta['rms']} MHz"
+            else:
+                rms_val = "—"
+            norm_val = meta.get("norm") or "—"
+            if "cat_lines" in meta:
+                suffix = self.t("metric.published_suffix") if meta.get("published") else ""
+                cat_val = self.t("metric.cat_val", count=meta["cat_lines"], suffix=suffix)
+            else:
+                cat_val = "—"
+            status_id = normalize_status(meta.get("status_id") or meta.get("status"))
+            state_disp = self.t(f"status.{status_id}") if status_id else meta.get("status", "—")
+            state_color = (
+                THEME["success"] if status_id == "done" else THEME["danger"] if status_id == "failed" else THEME["text"]
+            )
+            values = {
+                "lines": lines_val,
+                "rms": rms_val,
+                "norm": norm_val,
+                "cat": cat_val,
+                "state": state_disp,
+            }
+
+        w = self.metrics_canvas.winfo_width() if hasattr(self, "metrics_canvas") else 0
+        n = len(self._METRIC_KEYS)
+        max_text_w = max(20, int((w - 6 * (n - 1)) / n) - 18) if w >= 20 else 9999
+        for k in self._METRIC_KEYS:
+            val = values[k]
+            color = state_color if k == "state" else THEME["text"]
+            if self._metric_raw_vals[k] != val or self._metric_colors[k] != color:
+                self._metric_raw_vals[k] = val
+                self._metric_colors[k] = color
+                self._set_var_if_changed(self.metric_vars[k], val)
+                if k in self._metric_items:
+                    _rect, _title_id, val_id = self._metric_items[k]
+                    self.metrics_canvas.itemconfigure(
+                        val_id,
+                        text=self._clip_metric_text(val, self._metric_val_font, max_text_w),
+                        fill=color,
+                    )
 
     def update_draft_hint(self):
-        self.draft_hint.set(self.t("run.draft_hint") if self.edits or self.note.get().strip() else "")
+        text = self.t("run.draft_hint") if self.edits or self.note.get().strip() else ""
+        if text != self._last_draft_hint:
+            self._last_draft_hint = text
+            self.draft_hint.set(text)
 
     def qn_count(self):
         return self.nq.get() if self.check_qn.get() else 0
@@ -1781,9 +2212,104 @@ class Window:
             self.pref["last"] = p
         dump(PREFS, self.pref)
 
-    def load_project(self, p):
+    def _cancel_project_load(self):
+        self._load_gen += 1
+        self._loading_project = False
+        if not self.busy:
+            self._set_activity(False)
+        for attr in ("_project_start_id", "_project_poll_id"):
+            cb_id = getattr(self, attr, None)
+            if cb_id is not None:
+                try:
+                    self.root.after_cancel(cb_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
+    def _start_async_project_history(self, project_path):
+        self._load_gen += 1
+        gen = self._load_gen
+        self._loading_project = True
+        self._history_loaded_for = None
+        self.items = []
+        self._folder_index = {}
+        self._latest_pub = None
+        self._latest_pub_resolved = None
+        self._latest_pub_name = None
+        self._report_cache.clear()
+        self._compare_cache.clear()
+        self._last_report_key = None
+        self._cancel_select_render()
+
+        self._last_go_state = "disabled"
+        self.go.configure(state="disabled")
+        self._last_continue_state = "disabled"
+        self.continue_button.configure(state="disabled")
+
+        self._suppress_tree_select = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+        finally:
+            self._suppress_token += 1
+            tok = self._suppress_token
+            self._tree_idle_id = self.root.after_idle(lambda t=tok: self._release_tree_select_suppression(t))
+
+        self._set_var_if_changed(self.history_title, self.t("hist.title", name=Path(project_path).name, count=0))
+        self._set_metrics(None)
+        self._active_report_kind = "empty"
+        self.set_report("")
+        self.status.set(self.t("status.loading_project"))
+        if not self.busy:
+            self._set_activity(True)
+
+        proj = Path(project_path)
+
+        def worker():
+            try:
+                items = runs(proj)
+                latest_pub = current_published_run(proj, items)
+            except Exception:
+                items, latest_pub = [], None
+            self._project_queue.put((gen, project_path, items, latest_pub))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._project_poll_id = self.root.after(25, self._poll_project_load)
+
+    def _poll_project_load(self):
+        self._project_poll_id = None
+        if self._closed:
+            return
+        current_project = self.project.get()
+        matched_msg = None
+        while True:
+            try:
+                msg = self._project_queue.get_nowait()
+            except queue.Empty:
+                break
+            if msg[0] == self._load_gen and msg[1] == current_project:
+                matched_msg = msg
+        if matched_msg is None:
+            if self._loading_project:
+                self._project_poll_id = self.root.after(25, self._poll_project_load)
+            return
+        _gen, _project_path, items, latest_pub = matched_msg
+        self._loading_project = False
+        if not self.busy:
+            self._set_activity(False)
+        self.history(preloaded=(items, latest_pub))
+        self.refresh()
+
+    def load_project(self, p, async_load=False):
+        self._cancel_project_load()
+        self._cancel_select_render()
         self.project.set(p)
-        self.edits.clear()
+        self._clear_edits()
+        self._preflight_cache.clear()
+        self._report_cache.clear()
+        self._compare_cache.clear()
+        self._last_preview_key = None
+        self._last_report_key = None
+        self._last_draft_hint = None
         self.note.set("")
         conf = self.pref.get("projects", {}).get(p, {})
         for k, v in self.paths.items():
@@ -1794,22 +2320,31 @@ class Window:
         self.mode.set(normalize_mode(conf.get("mode")) or MODE_IDS[0])
         self.fullpaths.set(False)
         draft = conf.get("draft", {})
-        self.edits = {
+        loaded_edits = {
             k: bytes.fromhex(v["hex"])
             for k, v in draft.get("edits", {}).items()
             if k in self.paths and self.paths[k].get() == v["path"]
         }
+        if loaded_edits:
+            self.edits = loaded_edits
+            self._bump_edit_rev()
+            for k in loaded_edits:
+                self._bump_edit_rev(k)
         self.note.set(draft.get("note", ""))
         self.publish.set(conf.get("publish", True))
-        self.history()
-        self.refresh()
+        if async_load and p and Path(p).is_dir():
+            self._start_async_project_history(p)
+            self.refresh()
+        else:
+            self.history()
+            self.refresh()
 
     def choose_project(self):
         if self.busy:
             return
         p = filedialog.askdirectory(title=self.t("dialog.choose_project"), initialdir=self.project.get() or None)
         if p and Path(p) != Path(self.project.get()) and self.leave_project():
-            self.load_project(str(Path(p)))
+            self.load_project(str(Path(p)), async_load=True)
             self.save_pref()
 
     def leave_project(self):
@@ -1818,7 +2353,7 @@ class Window:
             if answer is None:
                 return False
             if not answer:
-                self.edits.clear()
+                self._clear_edits()
                 self.note.set("")
         self.save_pref(store_draft=True)
         return True
@@ -1829,7 +2364,17 @@ class Window:
             return
         if self.leave_project():
             self._closed = True
-            for attr in ("_update_start_id", "_update_poll_id", "_tree_idle_id"):
+            self._load_gen += 1
+            self._loading_project = False
+            for attr in (
+                "_update_start_id",
+                "_update_poll_id",
+                "_tree_idle_id",
+                "_select_render_id",
+                "_project_start_id",
+                "_project_poll_id",
+                "_poll_id",
+            ):
                 cb_id = getattr(self, attr, None)
                 if cb_id is not None:
                     try:
@@ -1850,12 +2395,33 @@ class Window:
         )
         if p:
             self.paths[k].set(str(Path(p)))
-            self.edits.pop(k, None)
+            self._pop_edit(k)
             self.save_pref()
             self.refresh()
 
     def payload(self, k):
         return self.edits[k] if k in self.edits else Path(self.paths[k].get()).read_bytes()
+
+    def _center_dialog(self, win, width, height):
+        screen_w = max(640, win.winfo_screenwidth())
+        screen_h = max(480, win.winfo_screenheight())
+        try:
+            if self.root.winfo_viewable():
+                rx = self.root.winfo_rootx()
+                ry = self.root.winfo_rooty()
+                rw = self.root.winfo_width()
+                rh = self.root.winfo_height()
+                x = rx + (rw - width) // 2
+                y = ry + (rh - height) // 2
+            else:
+                x = (screen_w - width) // 2
+                y = (screen_h - height) // 2
+        except tk.TclError:
+            x = (screen_w - width) // 2
+            y = (screen_h - height) // 2
+        x = max(12, min(x, screen_w - width - 12))
+        y = max(12, min(y, screen_h - height - 12))
+        win.geometry(f"{width}x{height}+{x}+{y}")
 
     def editor(self, k):
         if self.busy:
@@ -1867,27 +2433,36 @@ class Window:
             messagebox.showinfo(self.t("editor.no_file_title"), self.t("editor.no_file_body"))
             return
         win = tk.Toplevel(self.root)
+        win.withdraw()
         win.title(self.t("editor.title_par" if k == "par" else "editor.title_int"))
         win.configure(bg=THEME["bg"])
         win.transient(self.root)
-        win.grab_set()
 
-        wrap = ttk.Frame(win, padding=12)
+        wrap = tk.Frame(win, bg=THEME["bg"], padx=12, pady=12)
         wrap.pack(fill="both", expand=True)
         caption = self.t("editor.caption_par" if k == "par" else "editor.caption_int")
         caption_label = ttk.Label(wrap, text=caption, style="MutedBg.TLabel")
         caption_label.pack(fill="x", pady=(0, 8))
-        caption_label.bind("<Configure>", lambda event: caption_label.configure(wraplength=max(200, event.width)))
-        buttons = ttk.Frame(wrap)
+        last_wrap = [0]
+
+        def on_caption_resize(event):
+            new_w = max(200, event.width)
+            if abs(new_w - last_wrap[0]) >= 6:
+                last_wrap[0] = new_w
+                caption_label.configure(wraplength=new_w)
+
+        caption_label.bind("<Configure>", on_caption_resize)
+        buttons = tk.Frame(wrap, bg=THEME["bg"])
         buttons.pack(side="bottom", fill="x", pady=(10, 0))
-        tools_row = ttk.Frame(buttons)
+        tools_row = tk.Frame(buttons, bg=THEME["bg"])
         tools_row.pack(side="top", fill="x", pady=(0, 6))
-        commit_row = ttk.Frame(buttons)
+        commit_row = tk.Frame(buttons, bg=THEME["bg"])
         commit_row.pack(side="top", fill="x")
 
-        t = self.textbox(wrap)
+        t = self.textbox(wrap, undo=True)
         t.configure(height=8)
         t.insert("1.0", source)
+        t.edit_reset()
 
         def edit_field():
             raw = t.get("1.0", "end-1c").splitlines()
@@ -1932,10 +2507,17 @@ class Window:
                 value = value.strip()
                 if not math.isfinite(pickett_float(value)):
                     raise ValueError(self.t("editor.err_finite"))
-                raw[idx] = raw[idx][: field.start()] + value + raw[idx][field.end() :]
-                t.delete("1.0", "end")
-                t.insert("1.0", "\n".join(raw) + "\n")
-                t.mark_set("insert", f"{idx + 1}.0")
+                new_line = raw[idx][: field.start()] + value + raw[idx][field.end() :]
+                line_no = idx + 1
+                t.configure(autoseparators=False)
+                try:
+                    t.edit_separator()
+                    t.delete(f"{line_no}.0", f"{line_no}.end")
+                    t.insert(f"{line_no}.0", new_line)
+                    t.edit_separator()
+                finally:
+                    t.configure(autoseparators=True)
+                t.mark_set("insert", f"{line_no}.0")
                 t.see("insert")
             except (ValueError, IndexError) as e:
                 messagebox.showinfo(self.t("editor.msg_title"), str(e), parent=win)
@@ -1959,19 +2541,32 @@ class Window:
                 int(vals[0])
                 if not all(math.isfinite(pickett_float(value)) for value in vals[1:3]) or len(vals) < 3:
                     raise ValueError(self.t("editor.err_param_values"))
-                raw[1], n = re.subn(r"^(\s*)(\+?\d+)", lambda m: m[1] + str(int(m[2]) + 1), raw[1], count=1)
+                new_line2, n = re.subn(r"^(\s*)(\+?\d+)", lambda m: m[1] + str(int(m[2]) + 1), raw[1], count=1)
                 if not n:
                     raise ValueError(self.t("editor.err_update_npar"))
-                raw.insert(pos - 1, entry)
-                t.delete("1.0", "end")
-                t.insert("1.0", "\n".join(raw) + "\n")
+                t.configure(autoseparators=False)
+                try:
+                    t.edit_separator()
+                    t.delete("2.0", "2.end")
+                    t.insert("2.0", new_line2)
+                    if pos <= len(raw):
+                        t.insert(f"{pos}.0", entry + "\n")
+                    else:
+                        end_text = t.get("1.0", "end-1c")
+                        prefix = "" if (not end_text or end_text.endswith("\n")) else "\n"
+                        t.insert("end-1c", prefix + entry + "\n")
+                    t.edit_separator()
+                finally:
+                    t.configure(autoseparators=True)
+                t.mark_set("insert", f"{pos}.0")
+                t.see("insert")
             except (IndexError, ValueError) as e:
                 messagebox.showerror(self.t("editor.err_input_title"), str(e), parent=win)
 
         def apply():
             txt = t.get("1.0", "end-1c")
             try:
-                self.edits[k] = (txt.rstrip("\r\n") + "\n").encode("utf8" if enc == "utf-8-sig" else enc)
+                self._set_edit(k, (txt.rstrip("\r\n") + "\n").encode("utf8" if enc == "utf-8-sig" else enc))
             except UnicodeError as e:
                 messagebox.showerror(self.t("editor.err_encoding_title"), str(e), parent=win)
                 return
@@ -1996,7 +2591,8 @@ class Window:
         commit_req = sum(w.winfo_reqwidth() for w in commit_row.winfo_children()) + max(0, len(commit_row.winfo_children()) - 1) * 8
         min_w = min(max(int(520 * scale), tools_req + 48, commit_req + 48), screen_w - 60)
         init_w = min(max(int(880 * scale), min_w + 80), screen_w - 80)
-        caption_label.configure(wraplength=max(240, min_w - 40))
+        last_wrap[0] = max(240, min_w - 40)
+        caption_label.configure(wraplength=last_wrap[0])
         win.update_idletasks()
         min_h = min(
             max(int(340 * scale), caption_label.winfo_reqheight() + buttons.winfo_reqheight() + 180),
@@ -2004,16 +2600,19 @@ class Window:
         )
         init_h = min(max(int(560 * scale), min_h + 120), screen_h - 100)
         win.minsize(min_w, min_h)
-        win.geometry(f"{init_w}x{init_h}")
+        self._center_dialog(win, init_w, init_h)
+        win.deiconify()
+        win.grab_set()
+        t.focus_set()
 
     def show_about(self):
         lang = self.lang
         docs_url = DOCS_URL_EN if lang == "en" else DOCS_URL_ZH
         win = tk.Toplevel(self.root)
+        win.withdraw()
         win.title(tr("about.title", lang))
         win.configure(bg=THEME["bg"])
         win.transient(self.root)
-        win.grab_set()
         about_closed = [False]
         poll_id = [None]
 
@@ -2046,14 +2645,12 @@ class Window:
             add="+",
         )
 
-        wrap = ttk.Frame(win, padding=14)
+        wrap = tk.Frame(win, bg=THEME["bg"], padx=14, pady=14)
         wrap.pack(fill="both", expand=True)
 
         card, c = self._card(wrap)
         card.pack(fill="x", pady=(0, 10))
-        top = ttk.Frame(c, style="Card.TFrame")
-        top.pack(fill="x")
-        ttk.Label(top, text="Pickett Runner", style="AppTitle.TLabel").pack(side="left")
+        ttk.Label(c, text="Pickett Runner", style="AppTitle.TLabel").pack(anchor="w")
         subtitle_lbl = ttk.Label(
             c,
             text=tr("about.subtitle", lang, owner=REPO_OWNER),
@@ -2061,9 +2658,17 @@ class Window:
             justify="left",
         )
         subtitle_lbl.pack(fill="x", anchor="w", pady=(6, 10))
-        subtitle_lbl.bind("<Configure>", lambda event: subtitle_lbl.configure(wraplength=max(160, event.width)))
+        last_sub_wrap = [0]
 
-        links = ttk.Frame(c, style="Card.TFrame")
+        def on_sub_resize(event):
+            new_w = max(160, event.width)
+            if abs(new_w - last_sub_wrap[0]) >= 6:
+                last_sub_wrap[0] = new_w
+                subtitle_lbl.configure(wraplength=new_w)
+
+        subtitle_lbl.bind("<Configure>", on_sub_resize)
+
+        links = tk.Frame(c, bg=THEME["surface"])
         links.pack(fill="x")
         ttk.Button(links, text=tr("about.btn_repo", lang), style="Ghost.TButton", command=lambda: webbrowser.open(REPO_URL)).pack(side="left", padx=(0, 6))
         ttk.Button(links, text=tr("about.btn_docs", lang), command=lambda: webbrowser.open(docs_url)).pack(side="left", padx=(0, 6))
@@ -2077,7 +2682,7 @@ class Window:
             if url:
                 webbrowser.open(url)
 
-        footer = ttk.Frame(wrap)
+        footer = tk.Frame(wrap, bg=THEME["bg"])
         footer.pack(side="bottom", fill="x")
 
         card2, c2 = self._card(wrap, tr("about.card_title", lang))
@@ -2113,15 +2718,19 @@ class Window:
         footer_req = check_btn.winfo_reqwidth() + 40 + open_new_btn.winfo_reqwidth() + close_btn.winfo_reqwidth() + 40
         min_w = min(max(int(560 * scale), links_req + 64, footer_req + 48), screen_w - 60)
         init_w = min(max(int(640 * scale), min_w + 48), screen_w - 80)
-        subtitle_lbl.configure(wraplength=max(240, min_w - 72))
+        last_sub_wrap[0] = max(240, min_w - 72)
+        subtitle_lbl.configure(wraplength=last_sub_wrap[0])
         win.update_idletasks()
         min_h = min(max(int(420 * scale), wrap.winfo_reqheight() + 24), screen_h - 80)
-        subtitle_lbl.configure(wraplength=max(240, init_w - 72))
+        last_sub_wrap[0] = max(240, init_w - 72)
+        subtitle_lbl.configure(wraplength=last_sub_wrap[0])
         win.update_idletasks()
         init_h = min(max(int(450 * scale), wrap.winfo_reqheight() + 24, min_h + 20), screen_h - 80)
         win.minsize(min_w, min_h)
-        win.geometry(f"{init_w}x{init_h}")
+        self._center_dialog(win, init_w, init_h)
         win.resizable(True, True)
+        win.deiconify()
+        win.grab_set()
 
         def set_info_text(text):
             if not win.winfo_exists():
@@ -2194,7 +2803,7 @@ class Window:
                 except queue.Empty:
                     if not about_closed[0]:
                         try:
-                            poll_id[0] = win.after(100, poll_result)
+                            poll_id[0] = win.after(50, poll_result)
                         except tk.TclError:
                             pass
                     return
@@ -2209,76 +2818,176 @@ class Window:
             threading.Thread(target=worker, daemon=True).start()
             if not about_closed[0]:
                 try:
-                    poll_id[0] = win.after(100, poll_result)
+                    poll_id[0] = win.after(50, poll_result)
                 except tk.TclError:
                     poll_id[0] = None
 
         check_btn.configure(command=on_check)
 
-    def refresh(self):
+    def _cache_put(self, cache, key, value, max_size=64):
+        if len(cache) >= max_size and key not in cache:
+            cache.pop(next(iter(cache)))
+        cache[key] = value
+
+    def _payload_cache_key(self, k, stat_key):
+        if k in self.edits:
+            return ("edit", k, self._edit_revs.get(k, 0))
+        return ("file", stat_key)
+
+    def _cached_lin_records(self, payload_key, nq):
+        ckey = ("lin", payload_key, nq)
+        if ckey in self._preflight_cache:
+            status, payload = self._preflight_cache[ckey]
+            if status == "ok":
+                return payload
+            raise LocalizedValueError(payload[0], self.lang, **payload[1])
+        try:
+            res = records(self.payload("lin"), nq, lang=self.lang)
+            self._cache_put(self._preflight_cache, ckey, ("ok", res))
+            return res
+        except LocalizedValueError as e:
+            self._cache_put(self._preflight_cache, ckey, ("err", (e.key, e.params)))
+            raise
+
+    def _cached_lin_diff(self, lin_payload_key, rows, previous_path):
+        prev_stat = self._stat_key(previous_path)
+        if prev_stat is None:
+            return ()
+        ckey = ("lin_diff", lin_payload_key, prev_stat)
+        if ckey in self._preflight_cache:
+            return self._preflight_cache[ckey]
+        prev_ckey = ("prev_counter", prev_stat)
+        old = self._preflight_cache.get(prev_ckey)
+        if old is None:
+            old = Counter(" ".join(s.split()) for s in read(previous_path).splitlines() if s.strip())
+            self._cache_put(self._preflight_cache, prev_ckey, old)
+        new = Counter(" ".join(s.split()) for s in rows)
+        diffs = []
+        for action_key, change in (("preflight.added", new - old), ("preflight.removed", old - new)):
+            if change:
+                diffs.append((action_key, sum(change.values()), next(iter(change))[:75]))
+        res = tuple(diffs)
+        self._cache_put(self._preflight_cache, ckey, res)
+        return res
+
+    def _cached_int_header(self, payload_key):
+        ckey = ("int", payload_key)
+        if ckey in self._preflight_cache:
+            return self._preflight_cache[ckey]
+        opt = decode(self.payload("int"))[0].splitlines()[1].split("/")[0].split()
+        res = (opt[7], opt[4], opt[8]) if len(opt) >= 9 else None
+        self._cache_put(self._preflight_cache, ckey, res)
+        return res
+
+    def _cached_par_info(self, payload_key, required_lines):
+        ckey = ("par", payload_key, required_lines)
+        if ckey in self._preflight_cache:
+            status, payload = self._preflight_cache[ckey]
+            if status == "ok":
+                return payload
+            raise LocalizedValueError(payload[0], self.lang, **payload[1])
+        try:
+            par_bytes = self.payload("par")
+            opt = decode(par_bytes)[0].splitlines()[1].split()
+            npar = opt[0]
+            cap_info = None
+            if required_lines is not None:
+                _, cap_info = _expand_line_capacity(par_bytes, required_lines, lang=self.lang)
+            res = (npar, cap_info)
+            self._cache_put(self._preflight_cache, ckey, ("ok", res))
+            return res
+        except LocalizedValueError as e:
+            self._cache_put(self._preflight_cache, ckey, ("err", (e.key, e.params)))
+            raise
+
+    def refresh(self, force=False):
+        if force:
+            self._preflight_cache.clear()
+            self._last_preview_key = None
+
         mode_id = normalize_mode(self.mode.get()) or MODE_IDS[0]
         mode = MODE_IDS.index(mode_id)
         keys = REQUIRED[mode]
         entries = []
         self.update_draft_hint()
-        self.go.configure(text=self.t(f"run_btn.{mode_id}"))
-        self.qn_hint.set(self.t("run.qn_hint", total=2 * self.nq.get()))
-        if self.check_qn.get():
-            self.qn_options.pack(side="left", padx=(12, 0))
-        else:
-            self.qn_options.pack_forget()
 
-        for widget, visible in (
-            (self.continue_row, "par" in keys),
-            (self.qn_box, "lin" in keys),
-            (self.publish_row, "int" in keys),
-        ):
-            if visible:
-                widget.grid()
-            else:
-                widget.grid_remove()
+        go_text = self.t(f"run_btn.{mode_id}")
+        if go_text != self._last_go_text:
+            self._last_go_text = go_text
+            self.go.configure(text=go_text)
+
+        self._set_var_if_changed(self.qn_hint, self.t("run.qn_hint", total=2 * self.nq.get()))
+        self._set_pack_visible("qn_options", self.qn_options, bool(self.check_qn.get()), side="left", padx=(12, 0))
+
+        self._set_grid_visible("continue_row", self.continue_row, "par" in keys)
+        self._set_grid_visible("qn_box", self.qn_box, "lin" in keys)
+        self._set_grid_visible("publish_row", self.publish_row, "int" in keys)
+
+        proj_dir = Path(self.project.get()) if self.project.get() else None
+        show_full = self.fullpaths.get()
+        stats = {}
+        missing = False
 
         for k, widgets in self.controls.items():
-            for w in widgets:
-                if k in keys:
-                    w.grid()
-                else:
-                    w.grid_remove()
+            visible = k in keys
+            if self._last_visibility.get(("ctrl", k)) is not visible:
+                self._last_visibility[("ctrl", k)] = visible
+                for w in widgets:
+                    if visible:
+                        w.grid()
+                    else:
+                        w.grid_remove()
+
             if k in self.edit_buttons:
-                btn = self.edit_buttons[k]
-                if k in self.edits:
-                    btn.configure(text=self.t("file.edited_copy"), style="Edited.TButton")
-                else:
-                    btn.configure(text=self.t("file.edit_copy"), style="TButton")
+                edited = k in self.edits
+                if self._last_edit_btn_state.get(k) is not edited:
+                    self._last_edit_btn_state[k] = edited
+                    btn = self.edit_buttons[k]
+                    if edited:
+                        btn.configure(text=self.t("file.edited_copy"), style="Edited.TButton")
+                    else:
+                        btn.configure(text=self.t("file.edit_copy"), style="TButton")
 
             raw = self.paths[k].get()
-            p = Path(raw)
             if not raw:
-                self.filelabels[k].set(self.t("file.choose_placeholder"))
+                self._set_var_if_changed(self.filelabels[k], self.t("file.choose_placeholder"))
+                stats[k] = None
                 continue
-            source = (
-                self.t("file.source_int")
-                if k == "int"
-                else self.t("file.source_project")
-                if p.parent == Path(self.project.get())
-                else self.t("file.source_custom")
-            )
-            for folder, _ in self.items:
-                if p.parent.parent == folder:
-                    source = self.t("file.source_round", round_num=folder.name.split("_")[0], sub=p.parent.name)
-                    break
-            if not p.is_file():
+            p = Path(raw)
+            st = self._stat_key(raw)
+            stats[k] = st
+            if visible and st is None:
+                missing = True
+
+            round_num = self._folder_index.get(p.parent.parent)
+            if round_num is not None:
+                source = self.t("file.source_round", round_num=round_num, sub=p.parent.name)
+            elif k == "int":
+                source = self.t("file.source_int")
+            elif proj_dir is not None and p.parent == proj_dir:
+                source = self.t("file.source_project")
+            else:
+                source = self.t("file.source_custom")
+            if st is None:
                 source = self.t("file.missing")
             elif k in self.edits:
                 source += self.t("file.edited_suffix")
-            self.filelabels[k].set(f"{raw if self.fullpaths.get() else p.name}  ·  {source}")
+            self._set_var_if_changed(self.filelabels[k], f"{raw if show_full else p.name}  ·  {source}")
 
-        missing = any(self.paths[k].get() and not Path(self.paths[k].get()).is_file() for k in keys)
-        self.go.configure(state="disabled" if self.busy or missing else "normal")
+        go_state = "disabled" if self.busy or self._loading_project or missing else "normal"
+        if go_state != self._last_go_state:
+            self._last_go_state = go_state
+            self.go.configure(state=go_state)
+        continue_state = "disabled" if self.busy or self._loading_project else "normal"
+        if continue_state != self._last_continue_state:
+            self._last_continue_state = continue_state
+            self.continue_button.configure(state=continue_state)
+
         try:
-            rows = []
-            if "lin" in keys and Path(self.paths["lin"].get()).is_file():
-                rows, dups, blends = records(self.payload("lin"), self.qn_count(), lang=self.lang)
+            rows = None
+            if "lin" in keys and stats.get("lin") is not None:
+                lin_key = self._payload_cache_key("lin", stats["lin"])
+                rows, dups, blends = self._cached_lin_records(lin_key, self.qn_count())
                 last = next((m["lines"] for _, m in self.items if m.get("fit_ok")), None)
                 dup_cnt = sum(c - 1 for c in dups.values())
                 last_part = self.t("preflight.lin_last", last=last) if last is not None else ""
@@ -2291,34 +3000,33 @@ class Window:
                 )
                 entries.append((self.t("preflight.lin_tag"), lin_text, "tag_warn" if dup_cnt else "tag_key"))
                 previous = next((run_subpath(p, "input", "model.lin") for p, m in self.items if m.get("fit_ok")), None)
-                if previous and previous.is_file():
-                    old = Counter(" ".join(s.split()) for s in read(previous).splitlines() if s.strip())
-                    new = Counter(" ".join(s.split()) for s in rows)
-                    for action_key, change in (("preflight.added", new - old), ("preflight.removed", old - new)):
-                        if change:
-                            entries.append((
-                                "     ",
-                                self.t(
-                                    "preflight.lin_diff",
-                                    action=self.t(action_key),
-                                    count=sum(change.values()),
-                                    example=next(iter(change))[:75],
-                                ),
-                                "tag_muted",
-                            ))
-            if "int" in keys and Path(self.paths["int"].get()).is_file():
-                opt = decode(self.payload("int"))[0].splitlines()[1].split("/")[0].split()
-                if len(opt) >= 9:
+                if previous:
+                    for action_key, diff_count, example in self._cached_lin_diff(lin_key, rows, previous):
+                        entries.append((
+                            "     ",
+                            self.t(
+                                "preflight.lin_diff",
+                                action=self.t(action_key),
+                                count=diff_count,
+                                example=example,
+                            ),
+                            "tag_muted",
+                        ))
+            if "int" in keys and stats.get("int") is not None:
+                int_key = self._payload_cache_key("int", stats["int"])
+                int_hdr = self._cached_int_header(int_key)
+                if int_hdr is not None:
+                    fqlim, fend, temp = int_hdr
                     entries.append(
-                        (self.t("preflight.int_tag"), self.t("preflight.int_summary", fqlim=opt[7], fend=opt[4], temp=opt[8]), "tag_key")
+                        (self.t("preflight.int_tag"), self.t("preflight.int_summary", fqlim=fqlim, fend=fend, temp=temp), "tag_key")
                     )
-            if "par" in keys and Path(self.paths["par"].get()).is_file():
-                opt = decode(self.payload("par"))[0].splitlines()[1].split()
-                entries.append((self.t("preflight.par_tag"), self.t("preflight.par_summary", npar=opt[0]), "tag_key"))
-                if "lin" in keys and Path(self.paths["lin"].get()).is_file():
-                    _, notice = ensure_line_capacity(self.payload("par"), len(rows), lang=self.lang)
-                    if notice:
-                        entries.append((self.t("preflight.expand_tag"), notice, "tag_warn"))
+            if "par" in keys and stats.get("par") is not None:
+                par_key = self._payload_cache_key("par", stats["par"])
+                required_lines = len(rows) if rows is not None else None
+                npar, cap_info = self._cached_par_info(par_key, required_lines)
+                entries.append((self.t("preflight.par_tag"), self.t("preflight.par_summary", npar=npar), "tag_key"))
+                if cap_info:
+                    entries.append((self.t("preflight.expand_tag"), tr("notice.nline_expanded", self.lang, **cap_info), "tag_warn"))
         except (ValueError, OSError, IndexError) as e:
             entries.append((self.t("preflight.check_err"), str(e), "tag_err"))
         if self.edits:
@@ -2326,19 +3034,52 @@ class Window:
             entries.append((self.t("preflight.draft_tag"), self.t("preflight.draft_summary", files=files), "tag_warn"))
         self._set_preview(entries)
 
-    def history(self, preserve_selection=None, preserve_focus=None):
-        self.items = runs(Path(self.project.get())) if self.project.get() else []
-        self.history_title.set(
-            self.t("hist.title", name=Path(self.project.get()).name, count=len(self.items))
-            if self.project.get()
-            else self.t("hist.no_project")
+    def history(
+        self,
+        preserve_selection=None,
+        preserve_focus=None,
+        reload_disk=True,
+        preloaded=None,
+        skip_clear_report=False,
+    ):
+        self._cancel_select_render()
+        proj_str = self.project.get()
+        if preloaded is not None:
+            self.items, latest_pub = preloaded
+            self._latest_pub = latest_pub
+            self._latest_pub_resolved = latest_pub[0].resolve() if latest_pub else None
+            self._latest_pub_name = latest_pub[0].name if latest_pub else None
+            self._history_loaded_for = proj_str
+            self._report_cache.clear()
+            self._compare_cache.clear()
+        elif reload_disk:
+            self.items = runs(Path(proj_str)) if proj_str else []
+            latest_pub = current_published_run(Path(proj_str), self.items) if proj_str else None
+            self._latest_pub = latest_pub
+            self._latest_pub_resolved = latest_pub[0].resolve() if latest_pub else None
+            self._latest_pub_name = latest_pub[0].name if latest_pub else None
+            self._history_loaded_for = proj_str
+            self._report_cache.clear()
+            self._compare_cache.clear()
+
+        self._folder_index = {folder: folder.name.split("_")[0] for folder, _ in self.items}
+        self._set_var_if_changed(
+            self.history_title,
+            self.t("hist.title", name=Path(proj_str).name, count=len(self.items))
+            if proj_str
+            else self.t("hist.no_project"),
         )
+
+        latest_pub_resolved = self._latest_pub_resolved
+        latest_pub_name = self._latest_pub_name
+        existing_children = self.tree.get_children()
+        in_place = (not reload_disk) and (preloaded is None) and len(existing_children) == len(self.items)
+
         self._suppress_tree_select = True
         try:
-            self.tree.delete(*self.tree.get_children())
-            latest_pub = current_published_run(Path(self.project.get()), self.items) if self.project.get() else None
-            latest_pub_resolved = latest_pub[0].resolve() if latest_pub else None
-            latest_pub_name = latest_pub[0].name if latest_pub else None
+            if not in_place:
+                if existing_children:
+                    self.tree.delete(*existing_children)
             restore_iids = []
             focus_iid_restore = None
             for i, (p, m) in enumerate(self.items):
@@ -2357,29 +3098,32 @@ class Window:
                 elif is_latest_pub:
                     tags.append("published")
                 iid = str(i)
-                self.tree.insert(
-                    "",
-                    "end",
-                    iid=iid,
-                    values=(p.name, m.get("lines", ""), m.get("rms", ""), status_disp, pub_mark),
-                    tags=tuple(tags),
-                )
+                row_values = (p.name, m.get("lines", ""), m.get("rms", ""), status_disp, pub_mark)
+                row_tags = tuple(tags)
+                if in_place:
+                    self.tree.item(iid, values=row_values, tags=row_tags)
+                else:
+                    self.tree.insert("", "end", iid=iid, values=row_values, tags=row_tags)
                 if preserve_selection and resolved in preserve_selection:
                     restore_iids.append(iid)
                 if preserve_focus and resolved == preserve_focus:
                     focus_iid_restore = iid
-            if restore_iids:
-                self.tree.selection_set(restore_iids)
-            if focus_iid_restore is not None:
-                self.tree.focus(focus_iid_restore)
-                self.tree.see(focus_iid_restore)
+            if not in_place:
+                if restore_iids:
+                    self.tree.selection_set(restore_iids)
+                if focus_iid_restore is not None:
+                    self.tree.focus(focus_iid_restore)
+                    self.tree.see(focus_iid_restore)
         finally:
             self._suppress_token += 1
             tok = self._suppress_token
             self._tree_idle_id = self.root.after_idle(lambda t=tok: self._release_tree_select_suppression(t))
-        self._set_metrics(None)
-        self._active_report_kind = "empty"
-        self.set_report(self.t("hist.empty") if self.project.get() and not self.items else "")
+
+        if not skip_clear_report:
+            self._set_metrics(None)
+            self._active_report_kind = "empty"
+            self.set_report(self.t("hist.empty") if proj_str and not self.items else "")
+
         has_published = any(m.get("published") for _, m in self.items)
         if latest_pub_name:
             self.status.set(self.t("status.latest_pub", run_name=latest_pub_name))
@@ -2391,47 +3135,47 @@ class Window:
     def selected(self):
         return [self.items[int(i)] for i in self.tree.selection()]
 
-    def set_report(self, s, is_diff=False):
-        self.report.configure(state="normal")
-        self.report.delete("1.0", "end")
-        section_prefixes = (
-            "逐线结果",
-            "参数结果",
-            "拟合警告",
-            "预测谱 CAT",
-            "输入来源",
-            "Line-by-line Residuals",
-            "Parameter Summary",
-            "Fit Warnings",
-            "Predicted CAT",
-            "Input Sources",
-        )
-        if s:
-            for idx, line in enumerate(s.splitlines(), 1):
-                tag = None
-                if is_diff:
-                    if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
-                        tag = "diff_hunk"
-                    elif line.startswith("+"):
-                        tag = "diff_add"
-                    elif line.startswith("-"):
-                        tag = "diff_del"
-                    elif line.startswith(("LIN ", "PAR ", "INT ", "VAR ")):
-                        tag = "section"
-                    elif idx == 1:
-                        tag = "heading"
+    @classmethod
+    def _compute_report_tags(cls, s, is_diff=False):
+        by_tag = {}
+        active_tag = None
+        run_start = 0
+        section_prefixes = cls._REPORT_SECTION_PREFIXES
+        residual_re = cls._RESIDUAL_LINE_RE
+        alert_re = cls._ALERT_LINE_RE
+
+        def flush_run(end_line):
+            if active_tag is not None:
+                by_tag.setdefault(active_tag, []).extend((f"{run_start}.0", f"{end_line + 1}.0"))
+
+        idx = 0
+        for idx, line in enumerate(s.splitlines(), 1):
+            tag = None
+            if is_diff:
+                if line.startswith(("+++", "---", "@@")):
+                    tag = "diff_hunk"
+                elif line.startswith("+"):
+                    tag = "diff_add"
+                elif line.startswith("-"):
+                    tag = "diff_del"
+                elif line.startswith(("LIN ", "PAR ", "INT ", "VAR ")):
+                    tag = "section"
+                elif idx == 1:
+                    tag = "heading"
+            else:
+                if line.startswith("■ "):
+                    tag = "heading"
+                elif line.startswith(("[错误]", "[Error]")):
+                    tag = "err"
+                elif line.startswith(("[提示]", "[Note]")):
+                    tag = "warn"
+                elif line.startswith(section_prefixes):
+                    tag = "section"
+                elif line and line[0] == "-" and len(line) >= 20 and line.count("-") == len(line):
+                    tag = "sep"
                 else:
-                    if line.startswith("■ "):
-                        tag = "heading"
-                    elif line.startswith(("[错误]", "[Error]")):
-                        tag = "err"
-                    elif line.startswith(("[提示]", "[Note]")):
-                        tag = "warn"
-                    elif line.startswith(section_prefixes):
-                        tag = "section"
-                    elif set(line) == {"-"} and len(line) >= 20:
-                        tag = "sep"
-                    elif re.match(r"^\s*\d+\s+", line):
+                    stripped = line.lstrip()
+                    if stripped and stripped[0].isdigit() and residual_re.match(line):
                         tail = line.split()
                         if tail:
                             try:
@@ -2442,12 +3186,36 @@ class Window:
                                     tag = "warn"
                             except ValueError:
                                 pass
-                    elif re.search(r"warn|reject|singular|diverg|overflow", line, re.I):
+                    elif alert_re.search(line):
                         tag = "warn"
-                self.report.insert("end", line + "\n", tag or "")
+
+            if tag != active_tag:
+                flush_run(idx - 1)
+                active_tag = tag
+                run_start = idx
+        if active_tag is not None:
+            flush_run(idx)
+        return by_tag
+
+    def set_report(self, s, is_diff=False, precomputed_tags=None):
+        report_key = (is_diff, s)
+        if report_key == self._last_report_key:
+            return
+        self._last_report_key = report_key
+        self.report.configure(state="normal")
+        self.report.delete("1.0", "end")
+        if s:
+            self.report.insert("1.0", s + "\n")
+            by_tag = precomputed_tags if precomputed_tags is not None else self._compute_report_tags(s, is_diff=is_diff)
+            for tag, ranges in by_tag.items():
+                for offset in range(0, len(ranges), 2000):
+                    self.report.tag_add(tag, *ranges[offset : offset + 2000])
+        self.report.yview_moveto(0.0)
+        self.report.xview_moveto(0.0)
         self.report.configure(state="disabled")
 
     def copy_report(self):
+        self._flush_pending_selection_render()
         content = self.report.get("1.0", "end-1c").strip()
         if not content:
             return
@@ -2456,6 +3224,7 @@ class Window:
         self.status.set(self.t("status.copied"))
 
     def export(self):
+        self._flush_pending_selection_render()
         content = self.report.get("1.0", "end-1c")
         if not content.strip():
             return
@@ -2473,12 +3242,20 @@ class Window:
             self.status.set(self.t("status.exported", filename=Path(path).name))
 
     def show(self):
+        self._cancel_select_render()
         vals = self.selected()
         if len(vals) == 1:
             folder, meta = vals[0]
             self._set_metrics(meta)
             self._active_report_kind = "item"
-            self.set_report(describe(folder, meta, lang=self.lang))
+            cache_key = (folder.resolve(), id(meta), meta.get("time"), meta.get("status_id") or meta.get("status"), self.lang)
+            cached = self._report_cache.get(cache_key)
+            if cached is None:
+                text = describe(folder, meta, lang=self.lang)
+                tags = self._compute_report_tags(text, is_diff=False)
+                cached = (text, tags)
+                self._cache_put(self._report_cache, cache_key, cached, max_size=48)
+            self.set_report(cached[0], is_diff=False, precomputed_tags=cached[1])
         else:
             self._set_metrics(None)
             self._active_report_kind = "empty"
@@ -2511,8 +3288,9 @@ class Window:
             os.startfile(p)
 
     def reuse(self, initial):
+        self._cancel_select_render()
         vals = self.selected()
-        if self.busy or len(vals) != 1:
+        if self.busy or self._loading_project or len(vals) != 1:
             return
         folder, meta = vals[0]
         if initial:
@@ -2539,65 +3317,79 @@ class Window:
             paths = {"par": par, "var": run_subpath(folder, "fit", "model.var")}
         for k, p in paths.items():
             self.paths[k].set(str(p) if p.is_file() else "")
-            self.edits.pop(k, None)
+            self._pop_edit(k)
         self.tabs.select(self.main)
         self.save_pref()
         self.refresh()
 
     def latest(self):
-        if self.busy:
+        if self.busy or self._loading_project:
             return
         for i, (folder, meta) in enumerate(self.items):
             if meta.get("fit_ok") and run_subpath(folder, "fit", "model.par").is_file():
                 self.tree.selection_set(str(i))
+                self.tree.focus(str(i))
+                self.tree.see(str(i))
                 self.reuse(False)
                 return
         messagebox.showinfo(self.t("reuse.msg_title"), self.t("latest.no_fit"))
 
     def compare(self):
+        self._cancel_select_render()
         vals = self.selected()
         if len(vals) != 2:
             messagebox.showinfo(self.t("compare.title"), self.t("compare.need_two"))
             return
         (a, ma), (b, mb) = sorted(vals, key=run_sort_key)
-        lines = [
-            a.name + "  →  " + b.name,
-            self.t("compare.rms_line", a_rms=ma.get("rms", "—"), b_rms=mb.get("rms", "—")),
-        ]
-        for k in FILE_KEYS:
-            aa = run_subpath(a, "input", "model." + k)
-            bb = run_subpath(b, "input", "model." + k)
-            if aa.exists() and bb.exists():
-                delta = list(
-                    difflib.unified_diff(
-                        read(aa).splitlines(),
-                        read(bb).splitlines(),
-                        fromfile=a.name,
-                        tofile=b.name,
-                        lineterm="",
-                        n=0,
+        snap_stats = tuple(
+            (self._stat_key(run_subpath(a, "input", "model." + k)), self._stat_key(run_subpath(b, "input", "model." + k)))
+            for k in FILE_KEYS
+        )
+        cache_key = (a.resolve(), b.resolve(), ma.get("rms"), mb.get("rms"), snap_stats, self.lang)
+        cached = self._compare_cache.get(cache_key)
+        if cached is None:
+            lines = [
+                a.name + "  →  " + b.name,
+                self.t("compare.rms_line", a_rms=ma.get("rms", "—"), b_rms=mb.get("rms", "—")),
+            ]
+            for k, (sa, sb) in zip(FILE_KEYS, snap_stats):
+                aa = run_subpath(a, "input", "model." + k)
+                bb = run_subpath(b, "input", "model." + k)
+                if sa is not None and sb is not None:
+                    delta = list(
+                        difflib.unified_diff(
+                            read(aa).splitlines(),
+                            read(bb).splitlines(),
+                            fromfile=a.name,
+                            tofile=b.name,
+                            lineterm="",
+                            n=0,
+                        )
                     )
-                )
-                lines.extend([
-                    "",
-                    self.t("compare.input_changed" if delta else "compare.input_same", kind=k.upper()),
-                    *delta,
-                ])
-            elif aa.is_file() or bb.is_file():
-                lines.extend([
-                    "",
-                    self.t(
-                        "compare.input_only_one",
-                        kind=k.upper(),
-                        round_num=(a if aa.is_file() else b).name.split("_")[0],
-                    ),
-                ])
+                    lines.extend([
+                        "",
+                        self.t("compare.input_changed" if delta else "compare.input_same", kind=k.upper()),
+                        *delta,
+                    ])
+                elif sa is not None or sb is not None:
+                    lines.extend([
+                        "",
+                        self.t(
+                            "compare.input_only_one",
+                            kind=k.upper(),
+                            round_num=(a if sa is not None else b).name.split("_")[0],
+                        ),
+                    ])
+            text = "\n".join(lines)
+            tags = self._compute_report_tags(text, is_diff=True)
+            cached = (text, tags)
+            self._cache_put(self._compare_cache, cache_key, cached, max_size=24)
         self._set_metrics(None)
         self._active_report_kind = "compare"
-        self.set_report("\n".join(lines), is_diff=True)
+        self.set_report(cached[0], is_diff=True, precomputed_tags=cached[1])
 
     def start(self):
-        if self.busy:
+        if self.busy or self._loading_project:
             return
         project = self.project.get()
         if not project or not Path(project).is_dir():
@@ -2637,8 +3429,12 @@ class Window:
         publish = self.publish.get()
         run_lang = self.lang
         self.busy = True
+        self._last_go_state = "disabled"
         self.go.configure(state="disabled")
+        self._last_continue_state = "disabled"
+        self.continue_button.configure(state="disabled")
         self.status.set(self.t("status.running_mode", mode=mode_disp))
+        self._set_activity(True)
 
         def worker():
             try:
@@ -2647,17 +3443,22 @@ class Window:
                 self.pending.put(e)
 
         threading.Thread(target=worker, daemon=True).start()
-        self.root.after(150, self.poll)
+        self._poll_id = self.root.after(25, self.poll)
 
     def poll(self):
+        self._poll_id = None
+        if self._closed:
+            return
         try:
             result = self.pending.get_nowait()
         except queue.Empty:
-            self.root.after(150, self.poll)
+            self._poll_id = self.root.after(25, self.poll)
             return
         self.busy = False
-        self.go.configure(state="normal")
+        if not self._loading_project:
+            self._set_activity(False)
         if isinstance(result, Exception):
+            self.refresh()
             self.status.set(self.t("status.run_failed"))
             err_msg = (
                 format_error_info({"key": result.key, "params": result.params}, self.lang)
@@ -2670,20 +3471,34 @@ class Window:
         self._update_project_header(archive_dir=folder.parent)
         if meta.get("fit_ok"):
             self.paths["par"].set(str(run_subpath(folder, "fit", "model.par")))
-            self.edits.pop("par", None)
+            self._pop_edit("par")
             self.paths["var"].set(str(run_subpath(folder, "fit", "model.var")))
         status_id = normalize_status(meta.get("status_id") or meta.get("status"))
         if status_id == "done":
             if "int" in meta["sources"]:
-                self.edits.pop("int", None)
+                self._pop_edit("int")
             if self.note.get() == self.submitted_note:
                 self.note.set("")
-        self.history()
+
+        proj_str = self.project.get()
+        if not self._loading_project and getattr(self, "_history_loaded_for", None) == proj_str:
+            folder_res = folder.resolve()
+            merged = [(p, m) for p, m in self.items if p.resolve() != folder_res]
+            merged.append((folder, meta))
+            merged.sort(key=run_sort_key, reverse=True)
+            latest_pub = current_published_run(Path(proj_str), merged) if proj_str else None
+            self.history(preloaded=(merged, latest_pub), skip_clear_report=True)
+        else:
+            self.history(skip_clear_report=True)
+
         self.refresh()
         self.save_pref(store_draft=True)
         for i, (p, _) in enumerate(self.items):
             if p == folder:
-                self.tree.selection_set(str(i))
+                iid = str(i)
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+                self.tree.see(iid)
                 break
         self.tabs.select(self.hist)
         self.show()
@@ -2695,8 +3510,11 @@ class Window:
 if __name__ == "__main__":
     enable_dpi_awareness()
     root = tk.Tk()
+    root.withdraw()
     icon = Path(__file__).with_name("pickett.ico")
     if icon.is_file():
         root.iconbitmap(default=str(icon))
-    Window(root)
+    Window(root, defer_project_load=True)
+    root.update_idletasks()
+    root.deiconify()
     root.mainloop()
