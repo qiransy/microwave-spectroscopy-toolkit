@@ -27,6 +27,7 @@
   "status.exported": "已导出摘要：{filename}",
   "status.running_mode": "正在运行：{mode} …",
   "status.run_failed": "运行失败",
+  "status.loading_project": "正在加载项目记录…",
   "file.lin": "实验归属 LIN",
   "file.par": "拟合模型 PAR",
   "file.int": "预测设置 INT",
