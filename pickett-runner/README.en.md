@@ -8,7 +8,7 @@
 
 </div>
 
-Pickett Runner is a lightweight Windows desktop interface for Pickett's SPFIT and SPCAT programs, built purely with the Python standard library and Tkinter (zero third-party dependencies) with high-DPI scaling support. The interface supports live switching between English and Simplified Chinese (auto-detected from the OS locale with saved preference) and integrates smoothly with line-assignment tools such as LLWP.
+Pickett Runner is a Windows desktop app for SPFIT and SPCAT. V2 uses Python and Edge WebView2, offers English and Simplified Chinese, and works alongside line-assignment tools such as LLWP.
 
 ## Run modes
 
@@ -22,32 +22,35 @@ Pickett Runner is a lightweight Windows desktop interface for Pickett's SPFIT an
 
 ### Standalone Windows executable (recommended)
 
-Download `PickettRunner.exe` from [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest) (latest: `v1.2.0`; bundles `spfit.exe`, `spcat.exe`, and `locales/`). Double-click to run with no Python setup required, or replace the executable manually to upgrade.
+Download and run `PickettRunner.exe` for Windows x64. The single file includes Python, SPFIT, and SPCAT and uses the system's installed Edge WebView2 Runtime. [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
 
-### Running from source
+### Run V2 from source
 
-1. Install Python 3.10 or later with Tkinter on Windows.
-2. Obtain SPFIT and SPCAT separately from their legitimate distribution source. Place `spfit.exe` and `spcat.exe` in this directory (parent and grandparent directories are also searched independently when running from source).
-3. Launch the application:
+Install Python 3.12 or later, Node.js with npm, and Edge WebView2 Runtime. Place separately obtained `spfit.exe` and `spcat.exe` in `pickett-runner/`. Run the following commands from that directory.
 
 ```shell
-python pickett_runner.py
+python -m pip install -r requirements-desktop.txt
+cd web
+npm ci
+npm run build
+cd ..
+python desktop.py
 ```
 
-Alternatively, use `pythonw.exe` to launch without a console window.
+The v1 Tkinter entry point is `python pickett_runner.py`.
 
 ### Basic workflow
 
-1. Select an existing project directory in the project bar and pick the `LIN`, `PAR`, `INT`, or `VAR` files required by the chosen mode (switch between English and Chinese anytime via **Language** in the header).
+1. Select an existing project directory. Use Workspace & Drafts to choose the `LIN`, `PAR`, `INT`, or `VAR` files required by the selected mode.
 2. Check the live preflight summary for line counts, diffs, duplicates, optional quantum-number checks, and `NLINE` capacity. Use the working-copy editor to adjust PAR constraints, add parameters, or change INT frequency limit (FQLIM), J limit (FEND), and temperature (TEMP).
-3. Click the primary run button in the top-right corner. On completion, inspect the summary metrics strip, aligned line-by-line residuals, and fitted parameters in Run History and Results (记录与结果).
+3. Click the run button in the top-right corner. You can cancel a running job. Inspect fit metrics, residuals, and fitted parameters in Diagnostics.
 4. If automatic publication is enabled, load the updated `current.cat` in LLWP for the next assignment round.
 
 See the [official LLWP guide](https://llwp.astro.uni-koeln.de/docs.html) for installation, loading spectra and line lists, and saving assignments.
 
 ## Screenshots
 
-The example below shows actual iterative assignments for the two-state tunneling system Homo-3.
+The v1 screenshots show actual iterative assignments for the two-state tunneling system Homo-3.
 
 ### Run and input settings
 
@@ -65,10 +68,10 @@ The history contains 33 fitting rounds, with a final microwave RMS of 4.251 kHz 
 
 - Each project keeps numbered input snapshots, fitting output, prediction files, and logs in its own run-history directory (`runs/` for new English projects, with full backward compatibility for existing Chinese `运行记录/` archives).
 - PAR and INT edits apply to working copies while preserving the original input files; unrun draft edits and notes can be saved across sessions.
-- The history view supports reusing both fitted PAR and VAR from a successful round, restarting from a selected round's inputs, and comparing two fitting rounds (`Ctrl`-click) with one-click copy or export.
+- Reuse fitted PAR and VAR from a successful round or restore a selected round's inputs. Compare two rounds to review changes in metrics, inputs, and parameters, then copy or export the report.
 - Quantum-number count checking is optional; exact duplicate entries and same-frequency blends are reported in preflight checks.
-- `current.cat` is updated atomically only after a successful prediction when publication is enabled, leaving the previous catalog intact on failure.
-- After startup, the app silently checks the latest stable GitHub Release in the background and shows a clickable **Update available** badge next to **About & Updates** when a newer release exists; **About & Updates** also retains the manual check and quick links to the repository, docs, and Issues without blocking offline usage.
+- Automatic publication updates `current.cat` atomically after a successful prediction. You can also publish a validated catalog from an archived round.
+- Check for stable GitHub releases in About & Updates. Fitting, prediction, and browsing run history work offline.
 
 ## Third-party programs
 

@@ -6,7 +6,7 @@
 
 **Iterative fitting, prediction, and run tracking for microwave rotational spectroscopy**
 
-Windows desktop interface｜SPFIT + SPCAT｜Python standard library · Tkinter (zero third-party dependencies)
+Windows x64 desktop app | SPFIT + SPCAT | Python and Edge WebView2
 
 [简体中文](README.md) · English · [Download Latest Windows EXE (Releases)](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
 
@@ -18,7 +18,7 @@ This repository also ships an open AI agent domain skill, [`microwave-spectrosco
 
 ## Real-world example
 
-The screenshots show an actual assignment of the two-state tunneling system Homo-3. After 33 fitting rounds, the final fit includes 153 assigned transitions with a microwave RMS of **4.251 kHz**.
+The v1 screenshots show an actual assignment of the two-state tunneling system Homo-3. After 33 fitting rounds, the final fit includes 153 assigned transitions with a microwave RMS of **4.251 kHz**.
 
 <div align="center">
   <img src="pickett-runner/screenshots/02-results.png" width="900" alt="Pickett Runner run history, summary metrics, and line-by-line residuals">
@@ -33,8 +33,8 @@ The screenshots show an actual assignment of the two-state tunneling system Homo
 | **Three modes & safe catalog publishing** | Run combined fit-and-predict, fit-only, or predict-only modes with independent `spfit.exe` / `spcat.exe` lookup. Combined runs feed the current round's fitted `VAR` into SPCAT; if prediction fails, the previous published `current.cat` remains intact. |
 | **Working-copy editing & preflight checks** | Select `LIN`, `PAR`, `INT`, and `VAR` independently. Edit working copies to adjust PAR constraints, add parameters, or update INT frequency/J limits and temperature without altering original files; preflight checks inspect line diffs, duplicates, quantum-number counts, and `NLINE` capacity. |
 | **Project isolation & full history tracking** | Archive numbered input snapshots, raw `FIT`, `VAR`, `CAT`, and logs per project directory; reuse fitted `PAR` and `VAR` from any round or restart from a previous round's inputs. |
-| **Diagnostics & side-by-side comparison** | View line counts, microwave RMS (with kHz conversion), normalized RMS, and CAT totals in a summary strip; highlight large residuals and warnings; select two rounds with `Ctrl` to diff RMS and input files, then copy or export the summary. |
-| **Bilingual UI, high-DPI & update checks** | Auto-selects Chinese or English from the OS locale, supports instant switching from the header **Language** menu with persisted preference, and remains compatible with existing Chinese settings and `运行记录/` archives; supports Windows high-DPI scaling; silently checks the latest stable GitHub Release on startup with a clickable header badge, while keeping the manual check in **About & Updates** (offline-safe). |
+| **Diagnostics & run comparison** | Inspect line counts, microwave RMS, normalized RMS, CAT totals, and residuals. Select two rounds in Compare to review and export changes in metrics, parameters, and archived inputs. |
+| **Bilingual UI & update checks** | Switch between English and Simplified Chinese in the header. Existing project settings and both archive layouts are supported. Check GitHub for stable releases in About & Updates. Fitting and prediction work offline. |
 
 ## Getting started
 
@@ -52,24 +52,18 @@ Line assignment works alongside **LLWP**. See the [official LLWP guide](https://
 
 ### Option A: Download the standalone Windows executable (recommended)
 
-1. Download `PickettRunner.exe` from [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest) (latest: `v1.2.0`; bundles `spfit.exe`, `spcat.exe`, and bilingual `locales/`, no Python installation required—double-click to run, or replace the executable to upgrade).
+Download and run the Windows x64 `PickettRunner.exe`. The single file includes Python, SPFIT, and SPCAT and uses the system's Microsoft Edge WebView2 Runtime. [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
 
 ### Option B: Run from source
 
-1. Install Python 3.10 or later with Tkinter on Windows (no `pip install` needed).
-2. Download or clone this repository and place separately obtained `spfit.exe` and `spcat.exe` in `pickett-runner/` (parent and grandparent directories are also searched when running from source).
-3. Launch the script from that directory:
-
-```shell
-python pickett_runner.py
-```
+V2 requires Python 3.12 or later, Node.js with npm, and Edge WebView2 Runtime. [Build and run V2 from source](pickett-runner/README.en.md#run-v2-from-source)
 
 ### Basic workflow
 
-1. Choose a project directory and the required `LIN`, `PAR`, and `INT` files, check the preflight summary, and click the run button in the top-right corner (switch languages anytime via **Language** in the header).
-2. Inspect RMS, line-by-line residuals, and fitted parameters in Run History & Results, then reload the updated `current.cat` in LLWP.
+1. Choose a project directory and configure the files required for the selected mode in Workspace & Drafts. Review preflight and click Run.
+2. Inspect RMS, residuals, and fitted parameters in Diagnostics, then reload the updated `current.cat` in LLWP.
 
-See the [Pickett Runner user guide](pickett-runner/README.en.md) for detailed usage and archive layout, or browse the [source code](pickett-runner/pickett_runner.py).
+See the [Pickett Runner user guide](pickett-runner/README.en.md) for detailed usage and archive layout. [V2 desktop entry point](pickett-runner/desktop.py)
 
 ## AI Research Workflow Skill (Agent Skill)
 
