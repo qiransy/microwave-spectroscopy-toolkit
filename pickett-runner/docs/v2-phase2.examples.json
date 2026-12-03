@@ -1,0 +1,208 @@
+{
+  "added_capabilities": [
+    "draft.write_ops",
+    "runs.compare",
+    "runs.reuse",
+    "runs.publish",
+    "runs.meta",
+    "jobs.run",
+    "jobs.cancel"
+  ],
+  "requests": {
+    "run": {},
+    "confirmed_run": {
+      "allow_duplicates": true,
+      "confirmation_id": "c_demo"
+    },
+    "cancel": {},
+    "par_ops": {
+      "ops": [
+        {
+          "op": "set_constraint",
+          "line_no": 4,
+          "value": "1D-37"
+        },
+        {
+          "op": "add_parameter",
+          "code": "-100",
+          "value": "2.3",
+          "constraint": "1D+5",
+          "comment": "关联"
+        }
+      ]
+    },
+    "int_ops": {
+      "ops": [
+        {
+          "op": "set_int_field",
+          "field": "temp",
+          "value": "28D1"
+        }
+      ]
+    },
+    "compare": {
+      "run_a": "r_a",
+      "run_b": "r_b",
+      "lang": "en"
+    },
+    "reuse_fitted": {
+      "kind": "fitted_par"
+    },
+    "reuse_inputs": {
+      "kind": "inputs",
+      "include_lin": false
+    },
+    "publish": {},
+    "meta": {
+      "pinned": true,
+      "note": "复核完成",
+      "tags": [
+        "HCO"
+      ]
+    }
+  },
+  "responses": {
+    "job": {
+      "schema_version": 1,
+      "data": {
+        "job_id": "j_demo",
+        "project_id": "p_demo",
+        "run_id": "r_b",
+        "parent_run_id": "r_a",
+        "state": "queued",
+        "stage": null,
+        "error_info": null
+      }
+    },
+    "publish": {
+      "schema_version": 1,
+      "data": {
+        "run_id": "r_a",
+        "publish_state": "matched",
+        "current_published_run_id": "r_a",
+        "current_cat_exists": true
+      }
+    },
+    "compare": {
+      "schema_version": 1,
+      "data": {
+        "run_a": "r_a",
+        "run_b": "r_b",
+        "delta": {
+          "rms_mhz": null,
+          "rms_khz": null,
+          "lines": 1
+        },
+        "inputs": {
+          "lin": {
+            "status": "changed",
+            "unified_diff": "--- runs/001_a/model.lin\n+++ runs/002_b/model.lin\n@@ -1 +1,2 @@\n 100\n+200",
+            "byte_only": false
+          },
+          "par": {
+            "status": "same",
+            "unified_diff": "",
+            "byte_only": false
+          },
+          "int": {
+            "status": "changed",
+            "unified_diff": "",
+            "byte_only": true
+          },
+          "var": {
+            "status": "absent",
+            "unified_diff": "",
+            "byte_only": false
+          }
+        },
+        "parameter_source": "input",
+        "parameters": [
+          {
+            "code": "100",
+            "occurrence": 1,
+            "before": {
+              "line_no": 4,
+              "code": "100",
+              "value": 5000,
+              "value_raw": "5000.",
+              "constraint": 1e+30,
+              "constraint_raw": "1D30",
+              "state": "free",
+              "comment": "B"
+            },
+            "after": {
+              "line_no": 4,
+              "code": "100",
+              "value": 5000,
+              "value_raw": "5000.",
+              "constraint": 1e+30,
+              "constraint_raw": "1D30",
+              "state": "free",
+              "comment": "B"
+            },
+            "delta_value": 0
+          }
+        ],
+        "export_text": "runs/001_a → runs/002_b\nMetric differences (B − A)\nrms_mhz: —\nrms_khz: —\nlines: 1\n\nLIN  changed\n--- runs/001_a/model.lin\n+++ runs/002_b/model.lin\n@@ -1 +1,2 @@\n 100\n+200\n\nPAR  same\n\nINT  changed\nBytes differ; decoded lines are identical.\n\nVAR  absent\n\nParameters (input)\n100 #1  5000. [1D30] → 5000. [1D30]"
+      }
+    }
+  },
+  "errors": {
+    "duplicates": {
+      "schema_version": 1,
+      "error": {
+        "code": "job.duplicates_confirmation_required",
+        "params": {
+          "confirmation_id": "c_demo",
+          "duplicate_count": 1,
+          "duplicates": [
+            {
+              "key": "1 0 10000.001 0.010",
+              "count": 2,
+              "line_nos": [
+                1,
+                2
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "events": {
+    "stage": {
+      "schema_version": 1,
+      "seq": 41,
+      "project_id": "p_demo",
+      "type": "job.stage",
+      "data": {
+        "job_id": "j_demo",
+        "project_id": "p_demo",
+        "run_id": "r_b",
+        "parent_run_id": "r_a",
+        "state": "running",
+        "stage": "spfit",
+        "error_info": null
+      }
+    },
+    "finished": {
+      "schema_version": 1,
+      "seq": 42,
+      "project_id": "p_demo",
+      "type": "job.finished",
+      "data": {
+        "job_id": "j_demo",
+        "project_id": "p_demo",
+        "run_id": "r_b",
+        "parent_run_id": "r_a",
+        "state": "cancelled",
+        "stage": "spfit",
+        "error_info": {
+          "code": "job.cancelled",
+          "params": {}
+        },
+        "outcome": "cancelled"
+      }
+    }
+  }
+}
