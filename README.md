@@ -12,7 +12,7 @@ Windows x64 桌面端｜SPFIT + SPCAT｜Python · Edge WebView2
 
 </div>
 
-**Pickett Runner** 是 [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit) 仓库的核心桌面工具，由 [qiransy](https://github.com/qiransy) 维护，配合 **LLWP** 开展气相微波转动光谱的日常迭代指认。你可以在同一工作台中管理 `LIN` / `PAR` / `INT` / `VAR`、实时跟踪 **SPFIT 拟合**与 **SPCAT 预测**、留存每轮快照与诊断报告，并将校验通过的 `current.cat` 交回 LLWP 进行下一轮指认。
+**Pickett Runner** 是 [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit) 仓库的核心桌面工具，由 [qiransy](https://github.com/qiransy)、[Supaio](https://github.com/Supaio) 维护，配合 **LLWP** 开展气相微波转动光谱的日常迭代指认。你可以在同一工作台中管理 `LIN` / `PAR` / `INT` / `VAR`、实时跟踪 **SPFIT 拟合**与 **SPCAT 预测**、留存每轮快照与诊断报告，并将校验通过的 `current.cat` 交回 LLWP 进行下一轮指认。
 
 仓库同时内置面向气相微波光谱研究的 AI Agent 领域技能 [`microwave-spectroscopy-workflow`](skills/microwave-spectroscopy-workflow/SKILL.md)，用于辅助文献管理、构象计算整理与理论—实验参数对照。
 
@@ -69,6 +69,7 @@ git clone https://github.com/qiransy/microwave-spectroscopy-toolkit.git ~/.gemin
 
 本仓库以 **Pickett Runner** 与微波转动光谱研究工作流为核心，后续会逐步补充与解谱实践、理论背景相关的资料。
 
-- 维护者：[qiransy](https://github.com/qiransy)
+- 维护者：[qiransy](https://github.com/qiransy)、[Supaio](https://github.com/Supaio)
+- 感谢 [LLWP 项目](https://github.com/Ltotheois/LLWP)及其开发团队提供基于 Loomis–Wood 图的谱线可视化与指认界面，与 Pickett Runner 的拟合和预测流程相配合。
 - 源码入口：[V2 桌面入口](pickett-runner/desktop.py) · [旧版 Tkinter 源码入口](pickett-runner/pickett_runner.py)
 - 第三方程序说明：SPFIT 和 SPCAT 由 H. M. Pickett 开发。`v2.0.0` Windows 独立版已内置 `spfit.exe` 与 `spcat.exe`；源码仓库仅提供图形化辅助工具代码与文档，从源码运行时需自行从合法来源准备这两个程序。相关文献见 [使用手册 · 参考文献](pickett-runner/README.md#参考文献)。

@@ -12,7 +12,7 @@ Windows x64 desktop app | SPFIT + SPCAT | Python & Edge WebView2
 
 </div>
 
-**Pickett Runner** is the central desktop tool of [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit), maintained by [qiransy](https://github.com/qiransy) to streamline iterative assignment workflows alongside **LLWP** in gas-phase rotational spectroscopy. Manage `LIN` / `PAR` / `INT` / `VAR`, track live **SPFIT** and **SPCAT** progress, archive every round's snapshots and diagnostics, and publish validated `current.cat` updates back to LLWP.
+**Pickett Runner** is the central desktop tool of [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit), maintained by [qiransy](https://github.com/qiransy) and [Supaio](https://github.com/Supaio) to streamline iterative assignment workflows alongside **LLWP** in gas-phase rotational spectroscopy. Manage `LIN` / `PAR` / `INT` / `VAR`, track live **SPFIT** and **SPCAT** progress, archive every round's snapshots and diagnostics, and publish validated `current.cat` updates back to LLWP.
 
 This repository also ships an open AI agent domain skill, [`microwave-spectroscopy-workflow`](skills/microwave-spectroscopy-workflow/SKILL.md), to assist with literature organization, conformer calculation summaries, and theory-vs-experiment checks.
 
@@ -69,6 +69,7 @@ See the [skill guide](skills/microwave-spectroscopy-workflow/README.md#codex) fo
 
 Pickett Runner and microwave rotational spectroscopy research workflows form the core of this repository, with supporting assignment notes and theoretical material added over time.
 
-- Maintained by [qiransy](https://github.com/qiransy)
+- Maintained by [qiransy](https://github.com/qiransy) and [Supaio](https://github.com/Supaio)
+- Thanks to the [LLWP project](https://github.com/Ltotheois/LLWP) and its developers for providing a Loomis–Wood visualization and line-assignment interface that complements Pickett Runner’s fitting and prediction workflow.
 - Source entry points: [V2 desktop entry](pickett-runner/desktop.py) · [Legacy Tkinter source entry](pickett-runner/pickett_runner.py)
 - Third-party programs: SPFIT and SPCAT were developed by H. M. Pickett. The `v2.0.0` Windows standalone executable bundles `spfit.exe` and `spcat.exe`; the source repository provides only the companion GUI source code and documentation, so running from source requires obtaining both executables separately. See [User Manual · References](pickett-runner/README.en.md#references).

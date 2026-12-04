@@ -89,4 +89,6 @@ H. M. Pickett, *The fitting and prediction of vibration-rotation spectra with sp
 
 L. Bonah, O. Zingsheim, H. S. P. Müller, J.-C. Guillemin, F. Lewen, S. Schlemmer, [*LLWP—A new Loomis-Wood software at the example of Acetone-13C1*](https://doi.org/10.1016/j.jms.2022.111674), Journal of Molecular Spectroscopy **388**, 111674 (2022).
 
-Maintained by [qiransy](https://github.com/qiransy).
+Maintained by [qiransy](https://github.com/qiransy) and [Supaio](https://github.com/Supaio).
+
+Thanks to the [LLWP project](https://github.com/Ltotheois/LLWP) and its developers for providing a Loomis–Wood visualization and line-assignment interface that complements Pickett Runner’s fitting and prediction workflow.
