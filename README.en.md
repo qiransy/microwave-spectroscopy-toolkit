@@ -4,66 +4,41 @@
 
 # Pickett Runner
 
-**Iterative fitting, prediction, and run tracking for microwave rotational spectroscopy**
+**Iterative fitting, prediction, and run-tracking workbench for microwave rotational spectroscopy**
 
-Windows x64 desktop app | SPFIT + SPCAT | Python and Edge WebView2
+Windows x64 desktop app | SPFIT + SPCAT | Python & Edge WebView2
 
-[简体中文](README.md) · English · [Download Latest Windows EXE (Releases)](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
+[简体中文](README.md) · English · [Download v2.0.0 Windows x64](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/tag/v2.0.0) · [**User Manual**](pickett-runner/README.en.md)
 
 </div>
 
-**Pickett Runner** is the central tool of [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit), maintained by [qiransy](https://github.com/qiransy) to streamline iterative assignment workflows in gas-phase rotational spectroscopy. Manage experimental line lists and Hamiltonian models in a single window, run **SPFIT** and **SPCAT** back-to-back, archive input snapshots and fit diagnostics for every round, and publish updated `current.cat` predictions back to LLWP.
+**Pickett Runner** is the central desktop tool of [`microwave-spectroscopy-toolkit`](https://github.com/qiransy/microwave-spectroscopy-toolkit), maintained by [qiransy](https://github.com/qiransy) to streamline iterative assignment workflows alongside **LLWP** in gas-phase rotational spectroscopy. Manage `LIN` / `PAR` / `INT` / `VAR`, track live **SPFIT** and **SPCAT** progress, archive every round's snapshots and diagnostics, and publish validated `current.cat` updates back to LLWP.
 
 This repository also ships an open AI agent domain skill, [`microwave-spectroscopy-workflow`](skills/microwave-spectroscopy-workflow/SKILL.md), to assist with literature organization, conformer calculation summaries, and theory-vs-experiment checks.
 
-## Real-world example
+## Quick Start
 
-The v1 screenshots show an actual assignment of the two-state tunneling system Homo-3. After 33 fitting rounds, the final fit includes 153 assigned transitions with a microwave RMS of **4.251 kHz**.
+- **Standalone Windows x64 executable (recommended)**: Download `PickettRunner.exe` from the [v2.0.0 Release](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/tag/v2.0.0) (or [latest Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)). It **bundles** Python, `spfit.exe`, and `spcat.exe` and requires only the system Microsoft Edge WebView2 Runtime; see [User Manual · Installation and Launch](pickett-runner/README.en.md#installation-and-launch) for checksum and launch details.
+- **Run from source**: Supports both the V2 WebView2 build and the legacy Tkinter entry point; obtaining `spfit.exe` and `spcat.exe` separately is required **only when running from source**. See [Run V2 from source](pickett-runner/README.en.md#run-v2-from-source) and [Legacy Tkinter source entry](pickett-runner/README.en.md#legacy-tkinter-source-entry) for dependencies and build commands.
+- **Full guide**: See the [**Pickett Runner User Manual**](pickett-runner/README.en.md) for run modes, first-run walkthrough, diagnostics, history reuse, and validated `CAT` recovery.
 
-<div align="center">
-  <img src="pickett-runner/screenshots/02-results.png" width="900" alt="Pickett Runner run history, summary metrics, and line-by-line residuals">
-  <br>
-  <sub>Run history and results. The table lists fitting rounds and publication status, while the lower panel shows summary metrics and an aligned residual report sorted by normalized residual.</sub>
-</div>
+## Highlights
 
-## Key features
+- **Three modes, live progress, and job cancellation**: Run combined fit-and-predict, fit-only, or predict-only workflows with live SPFIT / SPCAT progress, duplicate `LIN` confirmation, and on-demand cancellation.
+- **PAR / INT working copies and preflight checks**: Edit parameter constraints, add parameters, or update INT frequency/J limits and temperature in working copies without touching original files; preflight checks input diffs, duplicates, quantum-number counts, and `NLINE` capacity.
+- **History tracking, round reuse, and side-by-side comparison**: Archive snapshots, raw `FIT`/`VAR`/`CAT`, and logs per project; annotate rounds, reuse fitted parameters or earlier inputs (with the workspace showing its starting round), and export comparison diffs.
+- **Safe catalog publishing and validated CAT recovery**: Atomically updates `current.cat` only after a successful prediction, preserving the prior catalog on failure and allowing validated archived catalogs to be restored and republished from history.
+- **Bilingual UI, dual-archive compatibility, and offline use**: Switch between English and Simplified Chinese anytime in the header with saved preference and full compatibility with both `runs/` and legacy Chinese `运行记录/` layouts; core workflows run offline, with GitHub release checks in **About & Updates**.
 
-| Feature | Role in the assignment workflow |
-| --- | --- |
-| **Three modes & safe catalog publishing** | Run combined fit-and-predict, fit-only, or predict-only modes with independent `spfit.exe` / `spcat.exe` lookup. Combined runs feed the current round's fitted `VAR` into SPCAT; if prediction fails, the previous published `current.cat` remains intact. |
-| **Working-copy editing & preflight checks** | Select `LIN`, `PAR`, `INT`, and `VAR` independently. Edit working copies to adjust PAR constraints, add parameters, or update INT frequency/J limits and temperature without altering original files; preflight checks inspect line diffs, duplicates, quantum-number counts, and `NLINE` capacity. |
-| **Project isolation & full history tracking** | Archive numbered input snapshots, raw `FIT`, `VAR`, `CAT`, and logs per project directory; reuse fitted `PAR` and `VAR` from any round or restart from a previous round's inputs. |
-| **Diagnostics & run comparison** | Inspect line counts, microwave RMS, normalized RMS, CAT totals, and residuals. Select two rounds in Compare to review and export changes in metrics, parameters, and archived inputs. |
-| **Bilingual UI & update checks** | Switch between English and Simplified Chinese in the header. Existing project settings and both archive layouts are supported. Check GitHub for stable releases in About & Updates. Fitting and prediction work offline. |
+## Interface Preview
 
-## Getting started
-
-```text
-Experimental spectrum + initial prediction → LLWP assignment → LIN → SPFIT fit → SPCAT prediction → current.cat → next assignment round
-```
-
-Line assignment works alongside **LLWP**. See the [official LLWP guide](https://llwp.astro.uni-koeln.de/docs.html) for installation, loading spectra and `CAT` predictions, and exporting `LIN` files; the software paper is [Bonah et al. (2022)](https://doi.org/10.1016/j.jms.2022.111674).
+The screenshot below was captured from the real `Pickett Runner v2.0.0` Windows interface (in Simplified Chinese) running an independent synthetic asymmetric rigid-top demo project (`rigid-top-demo`: 3 rounds, **24** transitions, microwave RMS **1.192 kHz**, normalized RMS **0.2891**, **158 CAT** lines).
 
 <div align="center">
-  <img src="pickett-runner/screenshots/01-input.png" width="900" alt="Pickett Runner run modes, input files, and preflight summary">
+  <img src="pickett-runner/screenshots/v2-02-results.png" width="900" alt="Pickett Runner v2.0.0 Diagnostics and Results view in Simplified Chinese showing 3 timeline rounds, 1.192 kHz microwave RMS, convergence curve, residual radar, and residuals table">
   <br>
-  <sub>Input configuration. Organized cards for input files, run options, and live preflight diagnostics, with the primary run button anchored at the top right.</sub>
+  <sub>Diagnostics &amp; Results view (shown in Simplified Chinese). See <a href="pickett-runner/README.en.md#interface-screenshots">User Manual · Interface Screenshots</a> for the Workspace &amp; Drafts screenshot and full workflow.</sub>
 </div>
-
-### Option A: Download the standalone Windows executable (recommended)
-
-Download and run the Windows x64 `PickettRunner.exe`. The single file includes Python, SPFIT, and SPCAT and uses the system's Microsoft Edge WebView2 Runtime. [GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
-
-### Option B: Run from source
-
-V2 requires Python 3.12 or later, Node.js with npm, and Edge WebView2 Runtime. [Build and run V2 from source](pickett-runner/README.en.md#run-v2-from-source)
-
-### Basic workflow
-
-1. Choose a project directory and configure the files required for the selected mode in Workspace & Drafts. Review preflight and click Run.
-2. Inspect RMS, residuals, and fitted parameters in Diagnostics, then reload the updated `current.cat` in LLWP.
-
-See the [Pickett Runner user guide](pickett-runner/README.en.md) for detailed usage and archive layout. [V2 desktop entry point](pickett-runner/desktop.py)
 
 ## AI Research Workflow Skill (Agent Skill)
 
@@ -80,7 +55,7 @@ This repository also includes an open-format AI agent domain skill, [`microwave-
 2. Copy the entire `skills/microwave-spectroscopy-workflow/` folder, including `references/`, into your project’s `.agents/skills/` directory. The resulting entry point is `<project>/.agents/skills/microwave-spectroscopy-workflow/SKILL.md`.
 3. Open that project in Codex and start a new chat. Select `microwave-spectroscopy-workflow` from the skill picker. In the Codex CLI, use `/skills` to list skills.
 
-For a first task, ask the skill to check the rotational-constant units, conformer identifiers, and energy conventions in a calculation summary. Running SPFIT / SPCAT requires the executables described above.
+For a first task, ask the skill to check the rotational-constant units, conformer identifiers, and energy conventions in a calculation summary. For running SPFIT / SPCAT: the `v2.0.0` Windows standalone executable bundles both programs; obtaining them separately is only required when running from source as described above.
 
 ### Antigravity (plugin)
 
@@ -95,4 +70,5 @@ See the [skill guide](skills/microwave-spectroscopy-workflow/README.md#codex) fo
 Pickett Runner and microwave rotational spectroscopy research workflows form the core of this repository, with supporting assignment notes and theoretical material added over time.
 
 - Maintained by [qiransy](https://github.com/qiransy)
-- Third-party programs: SPFIT and SPCAT were developed by H. M. Pickett. This repository provides the graphical companion source code and documentation only; obtain the original executables separately. See the [user guide](pickett-runner/README.en.md#references) for references.
+- Source entry points: [V2 desktop entry](pickett-runner/desktop.py) · [Legacy Tkinter source entry](pickett-runner/pickett_runner.py)
+- Third-party programs: SPFIT and SPCAT were developed by H. M. Pickett. The `v2.0.0` Windows standalone executable bundles `spfit.exe` and `spcat.exe`; the source repository provides only the companion GUI source code and documentation, so running from source requires obtaining both executables separately. See [User Manual · References](pickett-runner/README.en.md#references).

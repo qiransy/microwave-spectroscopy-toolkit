@@ -4,11 +4,11 @@
 
 # Pickett Runner 使用说明
 
-[仓库首页](../README.md) · 简体中文 · [English](README.en.md) · [下载 Windows 版（Releases）](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
+[仓库首页](../README.md) · 简体中文 · [English](README.en.md) · [下载 v2.0.0 Windows x64（Releases）](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/tag/v2.0.0)
 
 </div>
 
-Pickett Runner 是用于 SPFIT 和 SPCAT 的 Windows 图形化辅助工具。V2 使用 Python 和 Edge WebView2，支持简体中文与英文切换，可与 LLWP 等谱线归属工具配合。
+Pickett Runner 是用于 Pickett SPFIT 和 SPCAT 的 Windows 桌面端辅助工具。V2 基于 Python 与 Microsoft Edge WebView2 构建，支持英文与简体中文实时切换，可在运行期间跟踪拟合/预测进度并取消任务，适合与 LLWP 等谱线归属工具配合使用。
 
 ## 运行方式
 
@@ -20,13 +20,13 @@ Pickett Runner 是用于 SPFIT 和 SPCAT 的 Windows 图形化辅助工具。V2 
 
 ## 安装与快速上手
 
-### 直接运行 Windows 独立版（推荐）
+### 直接运行 v2.0.0 Windows x64 独立版（推荐）
 
-下载 Windows x64 单文件版 `PickettRunner.exe`，双击即可运行。程序内置 Python、SPFIT 和 SPCAT，使用系统安装的 Edge WebView2 Runtime。[GitHub Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)
+前往 [v2.0.0 Release](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/tag/v2.0.0)（或 [最新 Releases](https://github.com/qiransy/microwave-spectroscopy-toolkit/releases/latest)）下载 Windows x64 单文件版 `PickettRunner.exe`（SHA-256：`f496e1b6b0294c166a08552fff2cb1f210d7e57070594345a47c15d84bd73b75`）后双击即可运行。`v2.0.0` Windows 独立版**已内置** Python、`spfit.exe` 与 `spcat.exe`，无需额外准备解谱程序，仅依赖系统已安装的 Microsoft Edge WebView2 Runtime；升级时下载新版替换即可。
 
 ### 从源码运行 V2
 
-安装 Windows 版 Python 3.12 或更高版本、Node.js（含 npm）和 Edge WebView2 Runtime。将合法获取的 `spfit.exe` 和 `spcat.exe` 放在 `pickett-runner/`，然后在该目录运行以下命令。
+只有从源码运行时，才需要从原程序合法来源自行准备 `spfit.exe` 与 `spcat.exe` 并放入 `pickett-runner/`。安装 Windows 版 Python 3.12 或更高版本、Node.js（含 npm）与 Microsoft Edge WebView2 Runtime 后，在 `pickett-runner/` 目录运行：
 
 ```shell
 python -m pip install -r requirements-desktop.txt
@@ -37,45 +37,51 @@ cd ..
 python desktop.py
 ```
 
-V1 Tkinter 入口为 `python pickett_runner.py`。
+如需免构建轻量运行，仍可使用旧版 Tkinter 源码入口（Python 3.10+ 含 Tkinter，无需 Node.js 与 WebView2；源码运行时也会分别在上级目录查找 `spfit.exe` 与 `spcat.exe`，也可用 `pythonw.exe` 无控制台启动）：
+
+```shell
+python pickett_runner.py
+```
 
 ### 运行操作
 
-1. 在项目栏选择已有项目目录。在「输入与草稿」指定当前模式所需的 `LIN`、`PAR`、`INT` 或 `VAR`。
-2. 核对线数、重复记录、量子数和 `NLINE`。可在工作副本中修改 PAR 约束、新增参数，或调整 INT 的 FQLIM、FEND 和 TEMP。
-3. 点击右上角运行按钮，运行中可取消。在「诊断与结果」查看拟合指标、逐线残差和参数。
-4. 若启用了自动发布，将新的 `current.cat` 加载到 LLWP，进行下一批谱线归属。
+1. 在顶部项目栏选择已有项目目录；在「输入与草稿」按运行模式指定 `LIN`、`PAR`、`INT` 或 `VAR`（可在顶栏随时切换中英文）。
+2. 在输入预检中核对输入文件、线数增删、重复记录、量子数个数与 `NLINE` 容量；如需微调，可在工作副本中修改 PAR 参数/约束、新增参数，或调整 INT 的频率上限（FQLIM）、角动量上限（FEND）与温度（TEMP）。
+3. 点击右上角运行按钮；执行期间可查看 SPFIT/SPCAT 实时进度、确认重复 `LIN` 记录或随时取消任务，完成后在「诊断与结果」查看拟合指标、逐线残差与参数结果。
+4. 若启用自动发布，将更新后的 `current.cat` 加载至 LLWP 继续下一轮谱线归属；也可从历史轮次恢复并重新发布经过校验的归档 `CAT`。
 
 LLWP 的安装、谱图与线表导入、归属及保存见 [LLWP 官方使用指南](https://llwp.astro.uni-koeln.de/docs.html)。
 
-## 界面示例
+## 界面示例（v2.0.0）
 
-以下 v1 截图来自 Homo-3 两个隧穿态的实际解谱记录。
+以下截图实机采自 `Pickett Runner v2.0.0` Windows 简体中文界面，使用独立生成的合成刚性非对称陀螺演示项目（`rigid-top-demo`）。
 
-### 运行与输入
+### 输入与草稿
 
-![运行与输入](screenshots/01-input.png)
+![v2.0.0 简体中文输入与草稿界面：展示实时输入预检、LIN/PAR/INT 文件绑定、量子数校验与工作副本编辑器](screenshots/v2-01-input.png)
 
-当前项目的线表含有 153 条记录，模型含有 14 个参数，每个能级使用 4 个量子数标签。运行按钮固定在右上角，底部「输入预检摘要」实时展示各输入文件状态。
+顶部「实时输入预检」显示当前已绑定 **24 条** LIN 线表、PAR 模型含有 **4 个参数（`NPAR = 4`）**、INT 上限为 `40 GHz`（`FEND 8`、`TEMP 3 K`）；量子数校验设置为每个能级 3 项，下方可直接在工作副本编辑器中修改 PAR、INT 或 LIN。
 
-### 记录与结果
+### 诊断与结果
 
-![记录与结果](screenshots/02-results.png)
+![v2.0.0 简体中文诊断与结果界面：展示 3 轮迭代时间线、1.192 kHz 微波 RMS、收敛曲线、残差雷达与逐线残差明细](screenshots/v2-02-results.png)
 
-共 33 轮拟合，最后一轮的微波 RMS 为 4.251 kHz，并标出当前发布的 `★ current.cat`。下方指标条与逐线报告展示第 004 轮的实测频率、计算频率、残差及 CAT 条数；支持双击列表打开原始 `FIT`，以及按住 `Ctrl` 选中两轮比较差异、一键复制或导出摘要。
+左侧迭代时间线共 3 轮，第 3 轮（`★ current.cat`）放开离心畸变项后拟合 24 条谱线，微波 RMS 收敛至 **1.192 kHz**（归一化 RMS **0.2891**），生成 **158 条** CAT 预测谱线。右侧提供操作栏、关键指标卡、迭代收敛曲线、逐线残差雷达与可筛选排序的逐线残差明细。
 
 ## 文件与项目管理
 
 - 每个项目在自己的归档目录保存输入快照、拟合文件、预测文件和运行日志（中文界面及旧版项目为 `运行记录/`，新建英文项目为 `runs/`，两边目录可并存且完全兼容）。
 - 编辑 PAR、INT 时采用本轮工作副本，原始输入文件保留，未运行的编辑草稿和备注支持跨会话保存。
-- 在历史记录中可沿用拟合的 PAR 与 VAR，或以指定轮次的输入为起点。在「两轮对比」查看指标、输入和参数差异，可复制或导出比较报告。
-- 检查每态量子数个数是可选的；完全重复记录会提示，同频不同量子数记录可用于进一步核对。
-- 自动发布仅在预测成功后更新 `current.cat`。也可在历史结果中将通过验证的归档 CAT 重新发布到 `current.cat`。
-- 在「关于与更新」可检查 GitHub 正式版。拟合、预测和历史浏览可离线使用。
+- 支持为历史轮次添加标注、沿用拟合后的 PAR 与 VAR，或复用指定轮次的历史输入并在工作区显示当前起点轮次；可在「两轮对比」查看指标、参数与归档输入差异，并一键复制或导出比较报告。
+- 检查每态量子数个数是可选的；完全重复记录会提示确认，同频不同量子数记录可用于进一步核对。
+- 自动发布仅在预测成功后原子更新 `current.cat`，预测失败时保留上一份成功发布版本；也可从历史轮次恢复并重新发布经过校验的归档 `CAT`。
+- 顶栏支持英文与简体中文实时切换并记住偏好，兼容旧版项目配置；可在「关于与更新」查看 GitHub 最新正式版并跳转下载，拟合、预测和历史浏览可离线使用。
+
+源码入口：[V2 桌面入口](desktop.py) · [旧版 Tkinter 源码入口](pickett_runner.py)。
 
 ## 第三方程序
 
-SPFIT 和 SPCAT 由 H. M. Pickett 开发。本仓库包含辅助界面源代码及图标等材料，SPFIT 与 SPCAT 可执行文件需独立获取。参数编码和具体哈密顿量定义请参照原程序文档。
+SPFIT 和 SPCAT 由 H. M. Pickett 开发。`v2.0.0` Windows 独立版已内置 `spfit.exe` 与 `spcat.exe`；源码仓库仅包含辅助界面源代码、图标及说明文档，只有从源码运行时才需要从原程序合法来源自行准备 `spfit.exe` 与 `spcat.exe`。参数编码和具体哈密顿量定义请参照原程序文档。
 
 ## 参考文献
 
