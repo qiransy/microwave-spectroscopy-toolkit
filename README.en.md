@@ -32,12 +32,12 @@ This repository also ships an open AI agent domain skill, [`microwave-spectrosco
 
 ## Interface Preview
 
-The screenshot below was captured from the real `Pickett Runner v2.0.0` Windows interface (in Simplified Chinese) running an independent synthetic asymmetric rigid-top demo project (`rigid-top-demo`: 3 rounds, **24** transitions, microwave RMS **1.192 kHz**, normalized RMS **0.2891**, **158 CAT** lines).
+The screenshot shows the English interface of Pickett Runner v2.0.0 in Mock Preview, using synthetic example data.
 
 <div align="center">
-  <img src="pickett-runner/screenshots/v2-02-results.png" width="900" alt="Pickett Runner v2.0.0 Diagnostics and Results view in Simplified Chinese showing 3 timeline rounds, 1.192 kHz microwave RMS, convergence curve, residual radar, and residuals table">
+  <img src="pickett-runner/screenshots/v2-02-results-en.png" width="900" alt="Pickett Runner v2.0.0 English Diagnostics view with the iteration timeline, convergence chart, and line-by-line residuals">
   <br>
-  <sub>Diagnostics &amp; Results view (shown in Simplified Chinese). See <a href="pickett-runner/README.en.md#interface-screenshots">User Manual · Interface Screenshots</a> for the Workspace &amp; Drafts screenshot and full workflow.</sub>
+  <sub>Diagnostics view (English, mock data). See <a href="pickett-runner/README.en.md#screenshots-v200">User Manual · Screenshots</a> for Workspace &amp; Drafts.</sub>
 </div>
 
 ## AI Research Workflow Skill (Agent Skill)

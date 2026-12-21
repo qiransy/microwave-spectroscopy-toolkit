@@ -54,19 +54,19 @@ See the [official LLWP guide](https://llwp.astro.uni-koeln.de/docs.html) for ins
 
 ## Screenshots (v2.0.0)
 
-The screenshots below were captured from the real `Pickett Runner v2.0.0` Windows interface (in Simplified Chinese) running an independent synthetic asymmetric rigid-top demo project (`rigid-top-demo`).
+These screenshots show the English interface of Pickett Runner v2.0.0 in Mock Preview. All example data are synthetic.
 
 ### Workspace & Drafts
 
-![Pickett Runner v2.0.0 Workspace and Drafts view in Simplified Chinese showing live preflight summary, LIN/PAR/INT bindings, quantum-number validation, and working-copy editor](screenshots/v2-01-input.png)
+![Pickett Runner v2.0.0 English Workspace and Drafts view showing live preflight checks, input files, and the working-copy editor](screenshots/v2-01-input-en.png)
 
-Live preflight shows **24** `LIN` transitions, **4** `PAR` parameters (`NPAR = 4`), and an `INT` frequency limit of `40 GHz` (`FEND 8`, `TEMP 3 K`), with quantum-number validation set to 3 labels per level and the working-copy editor docked below for PAR, INT, or LIN edits.
+Live preflight summarizes the LIN, PAR, and INT inputs. The run options and quantum-number checks are in the middle, with the working-copy editor below.
 
 ### Diagnostics & Results
 
-![Pickett Runner v2.0.0 Diagnostics and Results view in Simplified Chinese showing 3 timeline rounds, 1.192 kHz microwave RMS, convergence curve, residual radar, and residuals table](screenshots/v2-02-results.png)
+![Pickett Runner v2.0.0 English Diagnostics view showing two example rounds, convergence, and line-by-line residuals](screenshots/v2-02-results-en.png)
 
-The iteration timeline tracks 3 fitting rounds, with round 3 (`★ current.cat`, centrifugal distortion released) fitting **24 transitions** down to a microwave RMS of **1.192 kHz** (normalized RMS **0.2891**) and **158 CAT** lines. The main canvas shows quick actions, summary KPI cards, the convergence curve, residual radar, and the filterable residuals table.
+The timeline shows two example fitting rounds. The main panel displays the selected round's summary, convergence chart, residual outlier radar, and filterable line-by-line residuals.
 
 ## Files and projects
 
