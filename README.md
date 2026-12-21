@@ -32,10 +32,10 @@ Windows x64 桌面端｜SPFIT + SPCAT｜Python · Edge WebView2
 
 ## 界面预览
 
-以下截图实机采自 `Pickett Runner v2.0.0` 简体中文界面（独立合成刚性非对称陀螺演示项目 `rigid-top-demo`：共 3 轮，拟合 **24 条**谱线，微波 RMS **1.192 kHz**，归一化 RMS **0.2891**，预测谱 CAT **158 条**）。
+以下截图采自 `Pickett Runner v2.0.0` 简体中文预览演示模式。中英文版使用同一套合成演示数据。
 
 <div align="center">
-  <img src="pickett-runner/screenshots/v2-02-results.png" width="900" alt="Pickett Runner v2.0.0 简体中文诊断与结果界面：展示 3 轮迭代时间线、1.192 kHz 微波 RMS、收敛曲线、残差雷达与逐线残差明细">
+  <img src="pickett-runner/screenshots/v2-02-results.png" width="900" alt="Pickett Runner v2.0.0 简体中文诊断与结果界面，显示迭代时间线、收敛曲线和逐线残差">
   <br>
   <sub>「诊断与结果」实机界面。「输入与草稿」界面及全部流程说明见 <a href="pickett-runner/README.md#界面实机图">使用手册 · 界面实机图</a>。</sub>
 </div>
